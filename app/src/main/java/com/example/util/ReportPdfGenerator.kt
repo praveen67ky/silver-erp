@@ -13,6 +13,7 @@ import android.net.Uri
 import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
+import android.text.TextUtils
 import androidx.core.content.FileProvider
 import coil.imageLoader
 import coil.request.CachePolicy
@@ -30,6 +31,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
@@ -49,7 +51,8 @@ object ReportPdfGenerator {
     private const val ROW_HEIGHT_WITH_IMAGES = 76f
     private const val ROW_HEIGHT_WITH_SHOP = 34f
     private const val ROW_HEIGHT_DEFAULT = 26f
-    private const val PDF_IMAGE_MAX_DIM = 2048
+    private const val PDF_IMAGE_MAX_DIM = 640
+    private const val MAX_IMAGE_BITMAP_HEIGHT = 16384f
 
     internal data class TableColumnLayout(
         val dateLeftX: Float,
@@ -105,7 +108,7 @@ object ReportPdfGenerator {
 
             val totalPages = pages.size
             pages.forEachIndexed { pageIndex, indexRange ->
-                // Load high-resolution images per page so zooming the PDF stays crisp without risking OOM
+                coroutineContext.ensureActive()
                 val pageBitmaps = loadRowBitmaps(
                     context = context,
                     rows = rows,
@@ -196,15 +199,11 @@ object ReportPdfGenerator {
         val bodyHeight = if (rows.isEmpty()) 44f else rowHeights.sum()
         val logicalHeight = (tableStartY + bodyHeight + 36f).coerceAtLeast(360f)
 
-        // Cap bitmap height at ~10,000px to avoid OOM on very large ledgers while staying 2x sharp normally
-        val scale = if (logicalHeight * 2f > 10000f) {
-            (10000f / logicalHeight).coerceAtLeast(1f)
-        } else {
-            2f
-        }
+        // Keep bitmap height within Skia limits (<= 16,384px) to avoid OOM/canvas failure on 1,000+ rows
+        val scale = computeImageScale(logicalHeight)
 
-        val bitmapWidth = (PAGE_WIDTH * scale).toInt()
-        val bitmapHeight = (logicalHeight * scale).toInt()
+        val bitmapWidth = (PAGE_WIDTH * scale).toInt().coerceAtLeast(1)
+        val bitmapHeight = (logicalHeight * scale).toInt().coerceIn(1, MAX_IMAGE_BITMAP_HEIGHT.toInt())
         val bitmap = Bitmap.createBitmap(bitmapWidth, bitmapHeight, Bitmap.Config.ARGB_8888)
 
         try {
@@ -255,6 +254,17 @@ object ReportPdfGenerator {
             FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", outFile)
         } finally {
             bitmap.recycle()
+        }
+    }
+
+    internal fun computeImageScale(logicalHeight: Float): Float {
+        if (logicalHeight <= 0f) return 1f
+        val preferredCap = 10000f
+        return when {
+            logicalHeight * 2f <= preferredCap -> 2f
+            logicalHeight <= preferredCap -> preferredCap / logicalHeight
+            logicalHeight <= MAX_IMAGE_BITMAP_HEIGHT -> 1f
+            else -> (MAX_IMAGE_BITMAP_HEIGHT / logicalHeight).coerceAtLeast(0.45f)
         }
     }
 
@@ -788,7 +798,7 @@ object ReportPdfGenerator {
         val typeEnum = TransactionType.fromLabel(tx.type)
         val typePaint = if (typeEnum.isDeliveryType) paints.deliveryType else paints.returnType
         val displayType = strings.transactionTypeDisplay(tx.type)
-        drawTextMultiline(canvas, displayType, typePaint, layout.typeLeftX, textY - 9f, layout.typeMaxWidth)
+        drawSingleLineText(canvas, displayType, typePaint, layout.typeLeftX, textY, layout.typeMaxWidth)
 
         paints.cell.textAlign = Paint.Align.RIGHT
         canvas.drawText("${tx.weight}", layout.weightRightX, textY, paints.cell)
@@ -807,7 +817,7 @@ object ReportPdfGenerator {
         activeBalancePaint.textAlign = Paint.Align.LEFT
 
         if (hasShopSub) {
-            drawTextMultiline(canvas, tx.shopName, paints.shopSub, layout.typeLeftX, textY + 4f, layout.typeMaxWidth)
+            drawSingleLineText(canvas, tx.shopName, paints.shopSub, layout.typeLeftX, textY + 11f, layout.typeMaxWidth)
         }
 
         if (includePhotoColumn) {
@@ -960,6 +970,20 @@ object ReportPdfGenerator {
         paints.footer.textAlign = Paint.Align.RIGHT
         canvas.drawText(strings.pdfPageOf(pageNum, totalPages), PAGE_WIDTH - MARGIN_X, pageHeight - 16f, paints.footer)
         paints.footer.textAlign = Paint.Align.LEFT
+    }
+
+    private fun drawSingleLineText(
+        canvas: Canvas,
+        text: String,
+        paint: TextPaint,
+        x: Float,
+        baselineY: Float,
+        maxWidth: Float
+    ) {
+        if (text.isEmpty()) return
+        val available = maxWidth.coerceAtLeast(10f)
+        val ellipsized = TextUtils.ellipsize(text, paint, available, TextUtils.TruncateAt.END)
+        canvas.drawText(ellipsized, 0, ellipsized.length, x, baselineY, paint)
     }
 
     private fun drawTextMultiline(

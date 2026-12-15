@@ -302,7 +302,6 @@ fun MainAppStructure(
                     googleDriveState = googleDriveState,
                     onExportBackup = { silverViewModel.exportBackupNow() },
                     onRestoreBackup = { silverViewModel.restoreBackupNow() },
-                    onExportToUri = { silverViewModel.exportToUri(it) },
                     onImportFromUri = { silverViewModel.importFromUri(it) },
                     onConnectGoogleDrive = { silverViewModel.connectGoogleDrive(it) },
                     onDisconnectGoogleDrive = { silverViewModel.disconnectGoogleDrive() },

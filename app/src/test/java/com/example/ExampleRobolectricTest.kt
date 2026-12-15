@@ -246,4 +246,55 @@ class ExampleRobolectricTest {
     assertEquals(listOf(0, 1), pages[0])
     assertEquals(listOf(2), pages[1])
   }
+
+  @Test
+  fun `test all shops 1000 transactions layout and pagination`() {
+    val shopNames = listOf(
+      "Sri Lakshmi Silver", "Kaveri Jewellers", "Muthu Silver Works", "Vijay Jewellery",
+      "Annamalai Silver", "Sakthi Metals", "Om Silver Palace", "Meena Jewellers",
+      "Golden Touch Silver", "Royal Silver Mart"
+    )
+    val txs = (1..1000).map { i ->
+      val shopIdx = i % shopNames.size
+      val isDelivery = i % 2 == 0
+      Transaction(
+        id = 1797362600000L + i,
+        date = "2026-%02d-%02d".format((i % 12) + 1, (i % 28) + 1),
+        shopId = 1797362598449L + shopIdx,
+        shopName = shopNames[shopIdx],
+        type = if (isDelivery) TransactionType.DELIVERY.label else TransactionType.RETURN_KACHA.label,
+        weight = 1000.0 + i,
+        touch = 70.0,
+        touchAdjustment = if (i % 3 == 0) 2.0 else 0.0,
+        pureWeight = (1000.0 + i) * 0.70,
+        remarks = "",
+        imageUri = "",
+        createdAt = 1797362600000L + i
+      )
+    }
+    val rows = StatementCalculator.buildStatementRows(txs)
+    val layout = ReportPdfGenerator.computeColumnLayout(
+      rows = rows,
+      showShopName = true,
+      strings = EnglishStrings,
+      includePhotoColumn = true
+    )
+    assertTrue(layout.gap >= 3f)
+    val heights = ReportPdfGenerator.computeRowHeights(rows, showShopInRows = true, includeImages = true)
+    assertEquals(1000, heights.size)
+    val pages = ReportPdfGenerator.paginateRows(
+      rowCount = rows.size,
+      rowHeights = heights,
+      page1StartY = 160f,
+      nextPageStartY = 58f,
+      maxContentY = 802f
+    )
+    assertTrue(pages.size > 40)
+    assertEquals(1000, pages.sumOf { it.size })
+
+    val logicalHeight = 160f + heights.sum() + 36f
+    val scale = ReportPdfGenerator.computeImageScale(logicalHeight)
+    val scaledHeight = (logicalHeight * scale).toInt()
+    assertTrue("Scaled image height $scaledHeight must stay <= 16384", scaledHeight <= 16384)
+  }
 }

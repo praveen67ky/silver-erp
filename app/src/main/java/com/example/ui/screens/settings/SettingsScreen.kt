@@ -66,7 +66,6 @@ fun SettingsScreen(
     googleDriveState: GoogleDriveAccountState? = null,
     onExportBackup: (() -> Unit)? = null,
     onRestoreBackup: (() -> Unit)? = null,
-    onExportToUri: ((android.net.Uri) -> Unit)? = null,
     onImportFromUri: ((android.net.Uri) -> Unit)? = null,
     onConnectGoogleDrive: ((String) -> Unit)? = null,
     onDisconnectGoogleDrive: (() -> Unit)? = null,
@@ -79,14 +78,6 @@ fun SettingsScreen(
     val returnColor = adaptiveReturnColor()
     val goldColor = adaptiveGoldColor()
     val subtleTextColor = MaterialTheme.colorScheme.onSurfaceVariant
-
-    val createDocumentLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.CreateDocument("application/json")
-    ) { uri ->
-        if (uri != null) {
-            onExportToUri?.invoke(uri)
-        }
-    }
 
     val openDocumentLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -384,18 +375,48 @@ fun SettingsScreen(
             AlertDialog(
                 onDismissRequest = { showRestoreDialog = false },
                 title = { Text(text = strings.restoreConfirmTitle, fontWeight = FontWeight.Bold) },
-                text = { Text(text = strings.restoreConfirmMessage) },
-                confirmButton = {
-                    Button(
-                        onClick = {
-                            showRestoreDialog = false
-                            onRestoreBackup?.invoke()
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = goldColor)
-                    ) {
-                        Text("Restore", color = Color.Black, fontWeight = FontWeight.Bold)
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Text(text = strings.restoreConfirmMessage)
+                        Button(
+                            onClick = {
+                                showRestoreDialog = false
+                                openDocumentLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(10.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = goldColor)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.FolderOpen,
+                                contentDescription = null,
+                                tint = Color.Black,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = strings.importChooseFileButton,
+                                color = Color.Black,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                showRestoreDialog = false
+                                onRestoreBackup?.invoke()
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Text(
+                                text = strings.importFromDocumentsButton,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                 },
+                confirmButton = {},
                 dismissButton = {
                     TextButton(onClick = { showRestoreDialog = false }) {
                         Text("Cancel")
@@ -467,7 +488,7 @@ fun SettingsScreen(
 
                         if (backupInfo != null) {
                             Text(
-                                text = "${strings.backupPathLabel} ${backupInfo.filePath}",
+                                text = "${strings.backupPathLabel} ${backupInfo.publicFolderPath}",
                                 style = MaterialTheme.typography.bodySmall,
                                 fontSize = 11.sp,
                                 color = subtleTextColor,
@@ -530,7 +551,7 @@ fun SettingsScreen(
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     OutlinedButton(
                         onClick = { onExportBackup?.invoke() },
@@ -539,7 +560,8 @@ fun SettingsScreen(
                     ) {
                         Text(
                             text = strings.exportBackupButton,
-                            fontSize = 11.sp,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -553,52 +575,11 @@ fun SettingsScreen(
                     ) {
                         Text(
                             text = strings.restoreBackupButton,
-                            fontSize = 11.sp,
+                            fontSize = 13.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             color = Color.Black,
                             fontWeight = FontWeight.Bold
-                        )
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(6.dp))
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    OutlinedButton(
-                        onClick = {
-                            createDocumentLauncher.launch("silver_erp_backup_${System.currentTimeMillis()}.json")
-                        },
-                        modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(10.dp)
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(14.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(
-                                text = strings.exportCustomFolderButton,
-                                fontSize = 10.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-
-                    OutlinedButton(
-                        onClick = {
-                            openDocumentLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
-                        },
-                        modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(10.dp)
-                    ) {
-                        Text(
-                            text = strings.importCustomFileButton,
-                            fontSize = 10.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }

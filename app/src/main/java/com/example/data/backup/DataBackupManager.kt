@@ -1,10 +1,15 @@
 package com.example.data.backup
 
+import android.content.ContentUris
+import android.content.ContentValues
 import android.content.Context
 import android.net.Uri
+import android.os.Build
 import android.os.Environment
+import android.provider.MediaStore
 import android.util.Base64
 import android.util.Log
+import androidx.core.content.edit
 import com.example.data.local.ProductDao
 import com.example.data.local.ShopDao
 import com.example.data.local.TransactionDao
@@ -57,6 +62,8 @@ object DataBackupManager {
     private const val BACKUP_DIR_NAME = "silver_erp_backups"
     private const val BACKUP_FILE_NAME = "silver_erp_auto_backup.json"
     private const val APP_IMAGES_DIR_NAME = "app_images"
+    private const val BACKUP_PREFS_NAME = "silver_erp_backup_prefs"
+    private const val KEY_DOCUMENTS_ERP_URI = "documents_erp_backup_uri"
 
     private val backupMutex = Mutex()
 
@@ -84,12 +91,191 @@ object DataBackupManager {
         return File(getPublicDocumentsBackupFolder(), BACKUP_FILE_NAME)
     }
 
+    private fun findMediaStoreDocumentsErpUri(context: Context): Uri? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
+        val prefs = context.getSharedPreferences(BACKUP_PREFS_NAME, Context.MODE_PRIVATE)
+        val expectedRelPath = "${Environment.DIRECTORY_DOCUMENTS}/ERP"
+        val savedUriStr = prefs.getString(KEY_DOCUMENTS_ERP_URI, null)
+        if (!savedUriStr.isNullOrBlank()) {
+            try {
+                val savedUri = Uri.parse(savedUriStr)
+                val projection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    arrayOf(
+                        MediaStore.MediaColumns._ID,
+                        MediaStore.MediaColumns.DISPLAY_NAME,
+                        MediaStore.MediaColumns.RELATIVE_PATH,
+                        MediaStore.MediaColumns.IS_TRASHED
+                    )
+                } else {
+                    arrayOf(
+                        MediaStore.MediaColumns._ID,
+                        MediaStore.MediaColumns.DISPLAY_NAME,
+                        MediaStore.MediaColumns.RELATIVE_PATH
+                    )
+                }
+                context.contentResolver.query(
+                    savedUri,
+                    projection,
+                    null,
+                    null,
+                    null
+                )?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        val name = cursor.getString(cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DISPLAY_NAME)) ?: ""
+                        val relPath = cursor.getString(cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.RELATIVE_PATH)) ?: ""
+                        val isTrashed = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                            cursor.getInt(cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.IS_TRASHED)) == 1
+                        } else {
+                            false
+                        }
+                        if (!isTrashed && name == BACKUP_FILE_NAME && relPath.startsWith(expectedRelPath, ignoreCase = true)) {
+                            return savedUri
+                        }
+                    }
+                }
+                prefs.edit { remove(KEY_DOCUMENTS_ERP_URI) }
+            } catch (_: Exception) {
+                prefs.edit { remove(KEY_DOCUMENTS_ERP_URI) }
+            }
+        }
+
+        return try {
+            val collection = MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+            val projection = arrayOf(MediaStore.MediaColumns._ID)
+            val selection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                "${MediaStore.MediaColumns.DISPLAY_NAME} = ? AND ${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ? AND ${MediaStore.MediaColumns.IS_TRASHED} = 0"
+            } else {
+                "${MediaStore.MediaColumns.DISPLAY_NAME} = ? AND ${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?"
+            }
+            val selectionArgs = arrayOf(BACKUP_FILE_NAME, "$expectedRelPath%")
+            context.contentResolver.query(
+                collection,
+                projection,
+                selection,
+                selectionArgs,
+                "${MediaStore.MediaColumns.DATE_MODIFIED} DESC"
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val id = cursor.getLong(cursor.getColumnIndexOrThrow(MediaStore.MediaColumns._ID))
+                    val foundUri = ContentUris.withAppendedId(collection, id)
+                    prefs.edit { putString(KEY_DOCUMENTS_ERP_URI, foundUri.toString()) }
+                    foundUri
+                } else {
+                    null
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to query MediaStore for Documents/ERP backup: ${e.message}")
+            null
+        }
+    }
+
+    private fun writeBackupToDocumentsErp(context: Context, jsonStr: String): Boolean {
+        val bytes = jsonStr.toByteArray(Charsets.UTF_8)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val prefs = context.getSharedPreferences(BACKUP_PREFS_NAME, Context.MODE_PRIVATE)
+            val existingUri = findMediaStoreDocumentsErpUri(context)
+            if (existingUri != null) {
+                try {
+                    val outStream = context.contentResolver.openOutputStream(existingUri, "wt")
+                        ?: throw IllegalStateException("Null OutputStream for $existingUri")
+                    outStream.use { out ->
+                        out.write(bytes)
+                        out.flush()
+                    }
+                    return true
+                } catch (e: Exception) {
+                    Log.w(TAG, "Failed updating existing MediaStore backup, recreating: ${e.message}")
+                    try {
+                        context.contentResolver.delete(existingUri, null, null)
+                    } catch (_: Exception) {
+                    }
+                    prefs.edit { remove(KEY_DOCUMENTS_ERP_URI) }
+                }
+            }
+
+            return try {
+                val collection = MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+                val values = ContentValues().apply {
+                    put(MediaStore.MediaColumns.DISPLAY_NAME, BACKUP_FILE_NAME)
+                    put(MediaStore.MediaColumns.MIME_TYPE, "application/json")
+                    put(MediaStore.MediaColumns.RELATIVE_PATH, "${Environment.DIRECTORY_DOCUMENTS}/ERP")
+                    put(MediaStore.MediaColumns.IS_PENDING, 1)
+                }
+                val newUri = context.contentResolver.insert(collection, values) ?: return false
+                try {
+                    context.contentResolver.openOutputStream(newUri, "w")?.use { out ->
+                        out.write(bytes)
+                        out.flush()
+                    } ?: return false
+                } finally {
+                    val doneValues = ContentValues().apply {
+                        put(MediaStore.MediaColumns.IS_PENDING, 0)
+                    }
+                    context.contentResolver.update(newUri, doneValues, null, null)
+                }
+                prefs.edit { putString(KEY_DOCUMENTS_ERP_URI, newUri.toString()) }
+                true
+            } catch (e: Exception) {
+                Log.w(TAG, "MediaStore write to Documents/ERP failed: ${e.message}")
+                false
+            }
+        } else {
+            return try {
+                val publicDir = getPublicDocumentsBackupFolder()
+                if (publicDir.exists() || publicDir.mkdirs()) {
+                    val publicFile = File(publicDir, BACKUP_FILE_NAME)
+                    val publicTmp = File(publicDir, "$BACKUP_FILE_NAME.tmp")
+                    publicTmp.writeText(jsonStr, Charsets.UTF_8)
+                    if (publicTmp.exists()) {
+                        if (publicFile.exists()) publicFile.delete()
+                        publicTmp.renameTo(publicFile)
+                    }
+                    publicFile.exists()
+                } else {
+                    false
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Legacy File write to Documents/ERP failed: ${e.message}")
+                false
+            }
+        }
+    }
+
+    private fun readBackupFromDocumentsErp(context: Context): String? {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val uri = findMediaStoreDocumentsErpUri(context)
+            if (uri != null) {
+                try {
+                    val content = context.contentResolver.openInputStream(uri)?.use { stream ->
+                        stream.bufferedReader(Charsets.UTF_8).readText()
+                    }
+                    if (!content.isNullOrBlank()) return content
+                } catch (e: Exception) {
+                    Log.w(TAG, "Failed reading MediaStore Documents/ERP backup: ${e.message}")
+                }
+            }
+        }
+
+        return try {
+            val publicFile = getPublicDocumentsBackupFile()
+            if (publicFile.exists() && publicFile.canRead() && publicFile.length() > 0L) {
+                publicFile.readText(Charsets.UTF_8)
+            } else {
+                null
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed reading File Documents/ERP backup: ${e.message}")
+            null
+        }
+    }
+
     private fun getActiveBackupFile(context: Context): File? {
         val primary = getPrimaryBackupFile(context)
         if (primary.exists() && primary.length() > 0) return primary
 
         val publicFile = getPublicDocumentsBackupFile()
-        if (publicFile.exists() && publicFile.length() > 0) return publicFile
+        if (publicFile.exists() && publicFile.canRead() && publicFile.length() > 0) return publicFile
 
         val secondary = getSecondaryBackupFile(context)
         if (secondary != null && secondary.exists() && secondary.length() > 0) return secondary
@@ -205,6 +391,36 @@ object DataBackupManager {
         rootJson.toString(2)
     }
 
+    private fun writeBackupCopies(context: Context, jsonStr: String): Boolean {
+        // 1. Primary Internal Storage
+        val primaryFile = getPrimaryBackupFile(context)
+        val primaryTmp = File(primaryFile.parentFile, "$BACKUP_FILE_NAME.tmp")
+        primaryTmp.writeText(jsonStr, Charsets.UTF_8)
+        if (primaryTmp.exists()) {
+            if (primaryFile.exists()) primaryFile.delete()
+            primaryTmp.renameTo(primaryFile)
+        }
+
+        // 2. Public Documents/ERP Storage (MediaStore on Android 10+, File on <10)
+        val documentsSaved = writeBackupToDocumentsErp(context, jsonStr)
+
+        // 3. Secondary App External Storage (if available)
+        val secondaryFile = getSecondaryBackupFile(context)
+        if (secondaryFile != null) {
+            try {
+                val secondaryTmp = File(secondaryFile.parentFile, "$BACKUP_FILE_NAME.tmp")
+                secondaryTmp.writeText(jsonStr, Charsets.UTF_8)
+                if (secondaryTmp.exists()) {
+                    if (secondaryFile.exists()) secondaryFile.delete()
+                    secondaryTmp.renameTo(secondaryFile)
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed to write secondary backup: ${e.message}")
+            }
+        }
+        return documentsSaved
+    }
+
     suspend fun createAutoBackup(
         context: Context,
         shopDao: ShopDao,
@@ -214,52 +430,17 @@ object DataBackupManager {
         withContext(Dispatchers.IO) {
             try {
                 val jsonStr = buildBackupJsonString(context, shopDao, productDao, transactionDao)
-
-                // 1. Primary Internal Storage
-                val primaryFile = getPrimaryBackupFile(context)
-                val primaryTmp = File(primaryFile.parentFile, "$BACKUP_FILE_NAME.tmp")
-                primaryTmp.writeText(jsonStr, Charsets.UTF_8)
-                if (primaryTmp.exists()) {
-                    if (primaryFile.exists()) primaryFile.delete()
-                    primaryTmp.renameTo(primaryFile)
-                }
-
-                // 2. Public Documents/ERP Storage
-                try {
-                    val publicDir = getPublicDocumentsBackupFolder()
-                    if (publicDir.exists() || publicDir.mkdirs()) {
-                        val publicFile = File(publicDir, BACKUP_FILE_NAME)
-                        val publicTmp = File(publicDir, "$BACKUP_FILE_NAME.tmp")
-                        publicTmp.writeText(jsonStr, Charsets.UTF_8)
-                        if (publicTmp.exists()) {
-                            if (publicFile.exists()) publicFile.delete()
-                            publicTmp.renameTo(publicFile)
-                        }
-                    }
-                } catch (e: Exception) {
-                    Log.w(TAG, "Failed to write public Documents/ERP backup: ${e.message}")
-                }
-
-                // 3. Secondary App External Storage (if available)
-                val secondaryFile = getSecondaryBackupFile(context)
-                if (secondaryFile != null) {
-                    try {
-                        val secondaryTmp = File(secondaryFile.parentFile, "$BACKUP_FILE_NAME.tmp")
-                        secondaryTmp.writeText(jsonStr, Charsets.UTF_8)
-                        if (secondaryTmp.exists()) {
-                            if (secondaryFile.exists()) secondaryFile.delete()
-                            secondaryTmp.renameTo(secondaryFile)
-                        }
-                    } catch (e: Exception) {
-                        Log.w(TAG, "Failed to write secondary backup: ${e.message}")
-                    }
-                }
+                val documentsSaved = writeBackupCopies(context, jsonStr)
 
                 val info = getBackupFileInfo(context)
-                Log.d(TAG, "Auto JSON backup updated in internal & Documents/ERP folders. Path: ${getPublicDocumentsBackupFile().absolutePath}")
+                Log.d(TAG, "Auto JSON backup updated. Documents/ERP saved=$documentsSaved")
                 BackupResult(
                     success = true,
-                    message = "Backup created successfully in Documents/ERP/",
+                    message = if (documentsSaved) {
+                        "Exported backup to Documents/ERP/$BACKUP_FILE_NAME"
+                    } else {
+                        "Backup saved internally (Documents/ERP write unavailable on this device)"
+                    },
                     info = info
                 )
             } catch (e: Exception) {
@@ -315,10 +496,11 @@ object DataBackupManager {
                     stream.bufferedReader(Charsets.UTF_8).readText()
                 } ?: return@withContext RestoreResult(success = false, message = "Cannot read from selected file.")
 
-                val primaryFile = getPrimaryBackupFile(context)
-                primaryFile.writeText(jsonStr, Charsets.UTF_8)
-
-                performRestoreFromContent(context, jsonStr, shopDao, productDao, transactionDao)
+                val result = performRestoreFromContent(context, jsonStr, shopDao, productDao, transactionDao)
+                if (result.success) {
+                    writeBackupCopies(context, jsonStr)
+                }
+                result
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to import backup from URI", e)
                 RestoreResult(
@@ -348,16 +530,17 @@ object DataBackupManager {
                     )
                 }
 
-                val backupFile = getActiveBackupFile(context)
-                if (backupFile == null || !backupFile.exists() || backupFile.length() == 0L) {
+                val jsonStr = readBackupFromDocumentsErp(context)
+                    ?: getActiveBackupFile(context)?.takeIf { it.exists() && it.length() > 0L }?.readText(Charsets.UTF_8)
+
+                if (jsonStr.isNullOrBlank()) {
                     return@withContext RestoreResult(
                         success = false,
                         message = "No valid backup file found."
                     )
                 }
 
-                Log.d(TAG, "Database is empty. Triggering auto-restore from JSON backup: ${backupFile.absolutePath}")
-                val jsonStr = backupFile.readText(Charsets.UTF_8)
+                Log.d(TAG, "Database is empty. Triggering auto-restore from JSON backup.")
                 return@withContext performRestoreFromContent(context, jsonStr, shopDao, productDao, transactionDao)
             } catch (e: Exception) {
                 Log.e(TAG, "Error during auto-restore check", e)
@@ -373,15 +556,20 @@ object DataBackupManager {
         transactionDao: TransactionDao
     ): RestoreResult = backupMutex.withLock {
         withContext(Dispatchers.IO) {
-            val backupFile = getActiveBackupFile(context)
-            if (backupFile == null || !backupFile.exists() || backupFile.length() == 0L) {
+            val jsonStr = readBackupFromDocumentsErp(context)
+                ?: getActiveBackupFile(context)?.takeIf { it.exists() && it.canRead() && it.length() > 0L }?.readText(Charsets.UTF_8)
+
+            if (jsonStr.isNullOrBlank()) {
                 return@withContext RestoreResult(
                     success = false,
-                    message = "No backup file available to restore."
+                    message = "No accessible backup found in Documents/ERP. Use 'Choose File' to select $BACKUP_FILE_NAME."
                 )
             }
-            val jsonStr = backupFile.readText(Charsets.UTF_8)
-            performRestoreFromContent(context, jsonStr, shopDao, productDao, transactionDao)
+            val result = performRestoreFromContent(context, jsonStr, shopDao, productDao, transactionDao)
+            if (result.success) {
+                writeBackupCopies(context, jsonStr)
+            }
+            result
         }
     }
 
@@ -394,10 +582,15 @@ object DataBackupManager {
     ): RestoreResult = withContext(Dispatchers.IO) {
         try {
             val rootJson = JSONObject(jsonStr)
-            val appImagesDir = File(context.filesDir, APP_IMAGES_DIR_NAME).apply { if (!exists()) mkdirs() }
-            var restoredImagesCount = 0
+            if (!rootJson.has("shops") && !rootJson.has("products") && !rootJson.has("transactions")) {
+                return@withContext RestoreResult(
+                    success = false,
+                    message = "Invalid backup file format."
+                )
+            }
 
-            // 1. Restore Base64 Images
+            // Parse everything in memory first so invalid JSON does not wipe existing data
+            val parsedImages = mutableMapOf<String, ByteArray>()
             val imagesJson = rootJson.optJSONObject("images")
             if (imagesJson != null) {
                 val keys = imagesJson.keys()
@@ -406,14 +599,86 @@ object DataBackupManager {
                     val base64Str = imagesJson.optString(fileName)
                     if (fileName.isNotBlank() && base64Str.isNotBlank()) {
                         try {
-                            val targetFile = File(appImagesDir, fileName)
-                            val bytes = Base64.decode(base64Str, Base64.DEFAULT)
-                            targetFile.writeBytes(bytes)
-                            restoredImagesCount++
+                            parsedImages[fileName] = Base64.decode(base64Str, Base64.DEFAULT)
                         } catch (e: Exception) {
-                            Log.e(TAG, "Failed to restore image file: $fileName", e)
+                            Log.e(TAG, "Failed to decode image file: $fileName", e)
                         }
                     }
+                }
+            }
+
+            val shopsArray = rootJson.optJSONArray("shops") ?: JSONArray()
+            val parsedShops = ArrayList<Shop>(shopsArray.length())
+            for (i in 0 until shopsArray.length()) {
+                val item = shopsArray.getJSONObject(i)
+                parsedShops.add(
+                    Shop(
+                        id = item.getLong("id"),
+                        shopName = item.getString("shopName"),
+                        ownerName = item.optString("ownerName", ""),
+                        phone = item.optString("phone", ""),
+                        address = item.optString("address", ""),
+                        gstNumber = item.optString("gstNumber", ""),
+                        notes = item.optString("notes", ""),
+                        createdAt = item.optLong("createdAt", System.currentTimeMillis())
+                    )
+                )
+            }
+
+            val productsArray = rootJson.optJSONArray("products") ?: JSONArray()
+            val parsedProducts = ArrayList<Product>(productsArray.length())
+            for (i in 0 until productsArray.length()) {
+                val item = productsArray.getJSONObject(i)
+                parsedProducts.add(
+                    Product(
+                        id = item.getLong("id"),
+                        productName = item.getString("productName"),
+                        category = item.optString("category", ""),
+                        defaultWeight = item.optDouble("defaultWeight", 0.0),
+                        imageUri = item.optString("imageUri", ""),
+                        createdAt = item.optLong("createdAt", System.currentTimeMillis())
+                    )
+                )
+            }
+
+            val txsArray = rootJson.optJSONArray("transactions") ?: JSONArray()
+            val parsedTransactions = ArrayList<Transaction>(txsArray.length())
+            for (i in 0 until txsArray.length()) {
+                val item = txsArray.getJSONObject(i)
+                parsedTransactions.add(
+                    Transaction(
+                        id = item.getLong("id"),
+                        date = item.getString("date"),
+                        shopId = item.getLong("shopId"),
+                        shopName = item.getString("shopName"),
+                        type = item.getString("type"),
+                        weight = item.getDouble("weight"),
+                        touch = item.getDouble("touch"),
+                        touchAdjustment = item.optDouble("touchAdjustment", 0.0),
+                        pureWeight = item.getDouble("pureWeight"),
+                        remarks = item.optString("remarks", ""),
+                        imageUri = item.optString("imageUri", ""),
+                        createdAt = item.optLong("createdAt", System.currentTimeMillis())
+                    )
+                )
+            }
+
+            // Override existing images
+            val appImagesDir = File(context.filesDir, APP_IMAGES_DIR_NAME).apply { if (!exists()) mkdirs() }
+            appImagesDir.listFiles()?.forEach { file ->
+                try {
+                    if (file.isFile) file.delete()
+                } catch (_: Exception) {
+                }
+            }
+
+            var restoredImagesCount = 0
+            parsedImages.forEach { (fileName, bytes) ->
+                try {
+                    File(appImagesDir, fileName).writeBytes(bytes)
+                    restoredImagesCount++
+                } catch (e: Exception) {
+                    Log.e(TAG, "Failed to restore image file: $fileName", e)
                 }
             }
 
@@ -437,100 +702,54 @@ object DataBackupManager {
                 return ImageUtils.joinImageUris(fixedUris)
             }
 
-            // 2. Restore Shops
-            val shopsArray = rootJson.optJSONArray("shops") ?: JSONArray()
-            var restoredShopsCount = 0
-            for (i in 0 until shopsArray.length()) {
-                val item = shopsArray.getJSONObject(i)
-                val shop = Shop(
-                    id = item.getLong("id"),
-                    shopName = item.getString("shopName"),
-                    ownerName = item.optString("ownerName", ""),
-                    phone = item.optString("phone", ""),
-                    address = item.optString("address", ""),
-                    gstNumber = item.optString("gstNumber", ""),
-                    notes = item.optString("notes", ""),
-                    createdAt = item.optLong("createdAt", System.currentTimeMillis())
-                )
+            // Override existing database records completely
+            transactionDao.deleteAllTransactions()
+            shopDao.deleteAllShops()
+            productDao.deleteAllProducts()
+
+            parsedShops.forEach { shop ->
                 shopDao.insertShop(shop)
-                restoredShopsCount++
             }
 
-            // 3. Restore Products
-            val productsArray = rootJson.optJSONArray("products") ?: JSONArray()
-            var restoredProductsCount = 0
-            for (i in 0 until productsArray.length()) {
-                val item = productsArray.getJSONObject(i)
-                val rawImage = item.optString("imageUri", "")
-                val fixedImage = fixImageUri(rawImage)
-                val product = Product(
-                    id = item.getLong("id"),
-                    productName = item.getString("productName"),
-                    category = item.optString("category", ""),
-                    defaultWeight = item.optDouble("defaultWeight", 0.0),
-                    imageUri = fixedImage,
-                    createdAt = item.optLong("createdAt", System.currentTimeMillis())
-                )
-                productDao.insertProduct(product)
-                restoredProductsCount++
+            parsedProducts.forEach { product ->
+                productDao.insertProduct(product.copy(imageUri = fixImageUri(product.imageUri)))
             }
 
-            // 4. Restore Transactions
-            val txsArray = rootJson.optJSONArray("transactions") ?: JSONArray()
-            var restoredTxsCount = 0
-            for (i in 0 until txsArray.length()) {
-                val item = txsArray.getJSONObject(i)
-                val rawImage = item.optString("imageUri", "")
-                val fixedImage = fixImageUri(rawImage)
-                val tx = Transaction(
-                    id = item.getLong("id"),
-                    date = item.getString("date"),
-                    shopId = item.getLong("shopId"),
-                    shopName = item.getString("shopName"),
-                    type = item.getString("type"),
-                    weight = item.getDouble("weight"),
-                    touch = item.getDouble("touch"),
-                    touchAdjustment = item.optDouble("touchAdjustment", 0.0),
-                    pureWeight = item.getDouble("pureWeight"),
-                    remarks = item.optString("remarks", ""),
-                    imageUri = fixedImage,
-                    createdAt = item.optLong("createdAt", System.currentTimeMillis())
-                )
-                transactionDao.insertTransaction(tx)
-                restoredTxsCount++
+            parsedTransactions.forEach { tx ->
+                transactionDao.insertTransaction(tx.copy(imageUri = fixImageUri(tx.imageUri)))
             }
 
             Log.d(
                 TAG,
-                "Restored data from JSON backup: $restoredShopsCount shops, $restoredProductsCount products, $restoredTxsCount txs, $restoredImagesCount images"
+                "Overrode data from JSON backup: ${parsedShops.size} shops, ${parsedProducts.size} products, ${parsedTransactions.size} txs, $restoredImagesCount images"
             )
             RestoreResult(
                 success = true,
-                message = "Restored successfully",
-                restoredShops = restoredShopsCount,
-                restoredProducts = restoredProductsCount,
-                restoredTransactions = restoredTxsCount,
+                message = "Imported & overrode data successfully",
+                restoredShops = parsedShops.size,
+                restoredProducts = parsedProducts.size,
+                restoredTransactions = parsedTransactions.size,
                 restoredImages = restoredImagesCount
             )
         } catch (e: Exception) {
             Log.e(TAG, "Error restoring from JSON backup", e)
             RestoreResult(
                 success = false,
-                message = "Failed to restore: ${e.localizedMessage}"
+                message = "Failed to import: ${e.localizedMessage}"
             )
         }
     }
 
     fun getBackupFileInfo(context: Context): BackupFileInfo {
         val file = getActiveBackupFile(context)
-        val publicFolder = getPublicDocumentsBackupFile()
+        val documentsDisplayPath = "Documents/ERP/$BACKUP_FILE_NAME"
 
         if (file == null || !file.exists() || file.length() == 0L) {
             val primary = getPrimaryBackupFile(context)
             return BackupFileInfo(
                 fileExists = false,
                 filePath = primary.absolutePath,
-                publicFolderPath = publicFolder.absolutePath,
+                publicFolderPath = documentsDisplayPath,
                 lastModifiedMs = 0L,
                 formattedDate = "No backup created yet",
                 shopCount = 0,
@@ -564,7 +783,7 @@ object DataBackupManager {
             BackupFileInfo(
                 fileExists = true,
                 filePath = file.absolutePath,
-                publicFolderPath = publicFolder.absolutePath,
+                publicFolderPath = documentsDisplayPath,
                 lastModifiedMs = lastModified,
                 formattedDate = formattedDate,
                 shopCount = shopCount,
@@ -578,7 +797,7 @@ object DataBackupManager {
             BackupFileInfo(
                 fileExists = true,
                 filePath = file.absolutePath,
-                publicFolderPath = publicFolder.absolutePath,
+                publicFolderPath = documentsDisplayPath,
                 lastModifiedMs = file.lastModified(),
                 formattedDate = "Corrupted or invalid backup file",
                 shopCount = 0,

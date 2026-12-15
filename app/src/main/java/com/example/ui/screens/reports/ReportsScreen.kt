@@ -47,6 +47,7 @@ import com.example.ui.theme.adaptiveHoldColor
 import com.example.ui.theme.adaptiveReturnColor
 import com.example.ui.theme.isAppDarkTheme
 import com.example.util.ReportPdfGenerator
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -79,16 +80,20 @@ fun ReportsScreen(
         StatementCalculator.buildStatementRows(filteredTransactions)
     }
 
-    var deliverySum = 0.0
-    var returnSum = 0.0
-    filteredTransactions.forEach { tx ->
-        val type = TransactionType.fromLabel(tx.type)
-        if (type.isDeliveryType) deliverySum += tx.pureWeight
-        else if (type.isReturnType) returnSum += tx.pureWeight
+    val (roundedDelivery, roundedReturn, roundedHold) = remember(filteredTransactions) {
+        var deliverySum = 0.0
+        var returnSum = 0.0
+        filteredTransactions.forEach { tx ->
+            val type = TransactionType.fromLabel(tx.type)
+            if (type.isDeliveryType) deliverySum += tx.pureWeight
+            else if (type.isReturnType) returnSum += tx.pureWeight
+        }
+        Triple(
+            Math.round(deliverySum * 10.0) / 10.0,
+            Math.round(returnSum * 10.0) / 10.0,
+            Math.round((deliverySum - returnSum) * 10.0) / 10.0
+        )
     }
-    val roundedDelivery = Math.round(deliverySum * 10.0) / 10.0
-    val roundedReturn = Math.round(returnSum * 10.0) / 10.0
-    val roundedHold = Math.round((deliverySum - returnSum) * 10.0) / 10.0
 
     fun sharePdfReport(ctx: Context) {
         if (isExporting) return
@@ -112,8 +117,14 @@ fun ReportsScreen(
                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 }
                 ctx.startActivity(Intent.createChooser(sendIntent, strings.pdfShareTitle))
-            } catch (e: Exception) {
-                Toast.makeText(ctx, strings.pdfFailedMessage(e.localizedMessage ?: ""), Toast.LENGTH_LONG).show()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                Toast.makeText(
+                    ctx,
+                    strings.pdfFailedMessage(t.localizedMessage ?: t.javaClass.simpleName),
+                    Toast.LENGTH_LONG
+                ).show()
             } finally {
                 isExporting = false
             }
@@ -142,8 +153,14 @@ fun ReportsScreen(
                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 }
                 ctx.startActivity(Intent.createChooser(sendIntent, strings.imageShareTitle))
-            } catch (e: Exception) {
-                Toast.makeText(ctx, strings.pdfFailedMessage(e.localizedMessage ?: ""), Toast.LENGTH_LONG).show()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                Toast.makeText(
+                    ctx,
+                    strings.pdfFailedMessage(t.localizedMessage ?: t.javaClass.simpleName),
+                    Toast.LENGTH_LONG
+                ).show()
             } finally {
                 isExporting = false
             }

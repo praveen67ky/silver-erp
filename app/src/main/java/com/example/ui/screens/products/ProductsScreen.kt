@@ -95,10 +95,12 @@ fun ProductsScreen(
                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 }
                 context.startActivity(Intent.createChooser(sendIntent, strings.productsPdfShareTitle))
-            } catch (e: Exception) {
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
                 Toast.makeText(
                     context,
-                    strings.pdfFailedMessage(e.localizedMessage ?: ""),
+                    strings.pdfFailedMessage(t.localizedMessage ?: t.javaClass.simpleName),
                     Toast.LENGTH_LONG
                 ).show()
             } finally {
