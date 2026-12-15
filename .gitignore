@@ -1,0 +1,14 @@
+/build
+/.gradle
+/app/build
+/.idea/caches
+/.idea/codeStyles
+/.idea/deploymentTargetSelector.xml
+/.idea/inspectionProfiles
+/.idea/libraries
+/.idea/modules.xml
+/.idea/workspace.xml
+/local.properties
+.env
+.DS_Store
+hs_err_pid*.log
