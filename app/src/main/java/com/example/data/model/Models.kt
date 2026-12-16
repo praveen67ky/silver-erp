@@ -4,7 +4,11 @@ import androidx.room.Entity
 import androidx.room.PrimaryKey
 import com.example.ui.localization.AppStrings
 import com.example.ui.localization.EnglishStrings
+import java.math.BigDecimal
+import java.math.RoundingMode
 import java.text.DecimalFormat
+import java.text.DecimalFormatSymbols
+import java.util.Locale
 
 enum class TransactionType(val label: String, val isDeliveryType: Boolean, val isReturnType: Boolean) {
     DELIVERY("Delivery", true, false),
@@ -64,25 +68,29 @@ data class HoldSummary(
 )
 
 object PureWeightCalculator {
-    private val df = DecimalFormat("#.#")
+    private val usSymbols = DecimalFormatSymbols(Locale.US)
 
     /**
      * Pure Weight = Weight * (Touch + TouchAdjustment) / 100
      */
     fun calculate(weight: Double, touch: Double, touchAdjustment: Double = 0.0): Double {
+        if (!weight.isFinite() || !touch.isFinite() || !touchAdjustment.isFinite()) return 0.0
         if (weight <= 0.0 || touch <= 0.0) return 0.0
         val effectiveTouch = touch + touchAdjustment
+        if (effectiveTouch <= 0.0) return 0.0
         val pure = (weight * effectiveTouch) / 100.0
-        // Round to 1 decimal place as per spec (e.g., 6369 * 76 / 100 = 4840.4)
+        if (!pure.isFinite()) return 0.0
+        // Round to 1 decimal place cleanly & thread-safely regardless of device Locale
         return try {
-            df.format(pure).toDouble()
+            BigDecimal.valueOf(pure).setScale(1, RoundingMode.HALF_UP).toDouble()
         } catch (e: Exception) {
             Math.round(pure * 10.0) / 10.0
         }
     }
 
     fun formatWeight(weight: Double): String {
-        return df.format(weight) + " g"
+        val safeWeight = if (weight.isFinite()) weight else 0.0
+        return DecimalFormat("#.#", usSymbols).format(safeWeight) + " g"
     }
 }
 
@@ -125,10 +133,12 @@ object StatementCalculator {
         totalDelivery: Double,
         totalReturn: Double,
         currentHold: Double,
-        strings: AppStrings = EnglishStrings
+        strings: AppStrings = EnglishStrings,
+        businessName: String = "Silver ERP"
     ): String {
         val sb = StringBuilder()
-        sb.append("KKY SILVERS - Salem\n")
+        val headerTitle = businessName.trim().ifBlank { "Silver ERP" }
+        sb.append("$headerTitle\n")
         sb.append("${strings.pdfShopPrefix} $shopName\n")
         sb.append("${strings.pdfDeliverySummary}: ${totalDelivery}g | ${strings.pdfReturnSummary}: ${totalReturn}g | ${strings.pdfHoldSummary}: ${currentHold}g\n\n")
         sb.append("${strings.colDate} | ${strings.colType} | ${strings.colWeight} | ${strings.colTouch} | ${strings.colPure} | ${strings.colBalanceFull}\n")

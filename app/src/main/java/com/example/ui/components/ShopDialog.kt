@@ -14,6 +14,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.example.data.model.Shop
 import com.example.ui.localization.LocalAppStrings
 
@@ -31,11 +32,14 @@ fun ShopDialog(
     var gstNumber by remember { mutableStateOf(existingShop?.gstNumber ?: "") }
     var notes by remember { mutableStateOf(existingShop?.notes ?: "") }
 
-    Dialog(onDismissRequest = onDismiss) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
         Surface(
             modifier = Modifier
-                .fillMaxWidth()
-                .wrapContentHeight(),
+                .fillMaxWidth(0.92f)
+                .heightIn(max = 680.dp),
             shape = RoundedCornerShape(20.dp),
             color = MaterialTheme.colorScheme.surface,
             border = heritageCardBorder(),

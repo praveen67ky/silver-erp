@@ -32,4 +32,21 @@ interface TransactionDao {
 
     @Query("DELETE FROM transactions")
     suspend fun deleteAllTransactions()
+
+    @Query(
+        """
+        UPDATE transactions
+        SET shopId = (
+            SELECT s.id FROM shops s
+            WHERE LOWER(TRIM(s.shopName)) = LOWER(TRIM(transactions.shopName))
+            LIMIT 1
+        )
+        WHERE shopId NOT IN (SELECT id FROM shops)
+          AND EXISTS (
+            SELECT 1 FROM shops s
+            WHERE LOWER(TRIM(s.shopName)) = LOWER(TRIM(transactions.shopName))
+          )
+        """
+    )
+    suspend fun repairMismatchedShopIds(): Int
 }

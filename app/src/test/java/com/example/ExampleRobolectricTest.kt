@@ -11,7 +11,10 @@ import com.example.ui.localization.EnglishStrings
 import com.example.ui.localization.TamilStrings
 import com.example.ui.theme.AppThemeMode
 import com.example.util.ReportPdfGenerator
+import kotlinx.coroutines.flow.first
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -26,7 +29,7 @@ class ExampleRobolectricTest {
   fun `read string from context`() {
     val context = ApplicationProvider.getApplicationContext<Context>()
     val appName = context.getString(R.string.app_name)
-    assertEquals("KKY", appName)
+    assertEquals("Silver ERP", appName)
   }
 
   @Test
@@ -296,5 +299,518 @@ class ExampleRobolectricTest {
     val scale = ReportPdfGenerator.computeImageScale(logicalHeight)
     val scaledHeight = (logicalHeight * scale).toInt()
     assertTrue("Scaled image height $scaledHeight must stay <= 16384", scaledHeight <= 16384)
+  }
+
+  @Test
+  fun `test pdf chunk merger remaps objects and preserves stream bytes`() {
+    val tempDir = java.nio.file.Files.createTempDirectory("pdf_merger_test").toFile()
+    try {
+      fun buildMinimalChunk(file: java.io.File, pageTexts: List<String>, binaryMarker: ByteArray) {
+        val offsets = mutableMapOf<Int, Int>()
+        val rawOut = java.io.ByteArrayOutputStream()
+        fun appendAscii(s: String) {
+          val b = s.toByteArray(Charsets.ISO_8859_1)
+          rawOut.write(b)
+        }
+        appendAscii("%PDF-1.4\n")
+        offsets[1] = rawOut.size()
+        appendAscii("1 0 obj\n<</Producer (Skia/PDF 99 0 R)>>\nendobj\n")
+
+        val pageIds = mutableListOf<Int>()
+        var nextId = 2
+        val fontId = nextId++
+        offsets[fontId] = rawOut.size()
+        appendAscii("$fontId 0 obj\n<</Type /Font /Subtype /Type1 /BaseFont /Helvetica>>\nendobj\n")
+
+        pageTexts.forEachIndexed { idx, txt ->
+          val contentId = nextId++
+          val pageId = nextId++
+          pageIds.add(pageId)
+          val streamPrefix = "BT ($txt) Tj ET\n".toByteArray(Charsets.ISO_8859_1)
+          val streamPayload = streamPrefix + binaryMarker
+
+          offsets[contentId] = rawOut.size()
+          appendAscii("$contentId 0 obj\n<</Length ${streamPayload.size}>> stream\n")
+          rawOut.write(streamPayload)
+          appendAscii("\nendstream\nendobj\n")
+
+          offsets[pageId] = rawOut.size()
+          appendAscii(
+            "$pageId 0 obj\n<</Type /Page /Resources <</Font <</F1 $fontId 0 R>>>> /MediaBox [0 0 595 842] /Contents $contentId 0 R /StructParents $idx /Parent ${nextId + 1} 0 R>>\nendobj\n"
+          )
+        }
+
+        val leafPagesId = nextId++
+        offsets[leafPagesId] = rawOut.size()
+        val rootPagesId = nextId++
+        appendAscii("$leafPagesId 0 obj\n<</Type /Pages /Count ${pageIds.size} /Kids [${pageIds.joinToString(" ") { "$it 0 R" }}] /Parent $rootPagesId 0 R>>\nendobj\n")
+
+        offsets[rootPagesId] = rawOut.size()
+        appendAscii("$rootPagesId 0 obj\n<</Type /Pages /Count ${pageIds.size} /Kids [$leafPagesId 0 R]>>\nendobj\n")
+
+        val catalogId = nextId++
+        offsets[catalogId] = rawOut.size()
+        appendAscii("$catalogId 0 obj\n<</Type /Catalog /Pages $rootPagesId 0 R>>\nendobj\n")
+
+        val xrefPos = rawOut.size()
+        appendAscii("xref\n0 $nextId\n0000000000 65535 f \n")
+        for (id in 1 until nextId) {
+          appendAscii(String.format(java.util.Locale.US, "%010d 00000 n \n", offsets.getValue(id)))
+        }
+        appendAscii("trailer\n<</Size $nextId\n/Root $catalogId 0 R\n/Info 1 0 R>>\nstartxref\n$xrefPos\n%%EOF\n")
+        file.writeBytes(rawOut.toByteArray())
+      }
+
+      val chunk1 = java.io.File(tempDir, "chunk1.pdf")
+      val chunk2 = java.io.File(tempDir, "chunk2.pdf")
+      val merged = java.io.File(tempDir, "merged.pdf")
+      val marker1 = byteArrayOf(0x00, 0xFF.toByte(), '5'.code.toByte(), ' '.code.toByte(), '0'.code.toByte(), ' '.code.toByte(), 'R'.code.toByte())
+      val marker2 = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 'e'.code.toByte(), 'n'.code.toByte(), 'd'.code.toByte())
+
+      buildMinimalChunk(chunk1, listOf("Page 1", "Page 2"), marker1)
+      buildMinimalChunk(chunk2, listOf("Page 3"), marker2)
+
+      com.example.util.PdfChunkMerger.merge(listOf(chunk1, chunk2), merged)
+      assertTrue(merged.exists())
+
+      val bytes = merged.readBytes()
+      val text = String(bytes, Charsets.ISO_8859_1)
+      assertTrue(text.startsWith("%PDF-1.4\n"))
+      assertTrue(text.contains("/Type /Pages\n/Count 3\n/Kids ["))
+      assertTrue(text.contains("/Type /Catalog\n/Pages 3 0 R"))
+      assertTrue(!text.contains("/StructParents"))
+      assertTrue(text.contains("BT (Page 1) Tj ET"))
+      assertTrue(text.contains("BT (Page 2) Tj ET"))
+      assertTrue(text.contains("BT (Page 3) Tj ET"))
+
+      // Verify binary markers survived untouched inside streams
+      val marker1Str = String(marker1, Charsets.ISO_8859_1)
+      val marker2Str = String(marker2, Charsets.ISO_8859_1)
+      assertTrue(text.contains(marker1Str))
+      assertTrue(text.contains(marker2Str))
+
+      // Verify every xref offset points directly to "<id> 0 obj"
+      val startXrefPos = text.substringAfterLast("startxref").trim().lineSequence().first().trim().toInt()
+      val xrefSection = text.substring(startXrefPos, text.indexOf("trailer", startXrefPos))
+      val entryLines = xrefSection.lineSequence().drop(2).filter { it.endsWith("n ") || it.endsWith("n") }.toList()
+      entryLines.forEachIndexed { idx, line ->
+        val objId = idx + 1
+        val off = line.trim().split(Regex("""\s+""")).first().toInt()
+        assertTrue(
+          "Offset $off for obj $objId did not point to '$objId 0 obj'",
+          text.startsWith("$objId 0 obj", startIndex = off)
+        )
+      }
+    } finally {
+      tempDir.deleteRecursively()
+    }
+  }
+
+  @Test
+  fun `test google drive account session persistence and disconnect clears state`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    com.example.data.backup.GoogleDriveBackupManager.disconnectAccount(context)
+
+    val initial = com.example.data.backup.GoogleDriveBackupManager.getAccountState(context)
+    assertFalse(initial.isConnected)
+    assertEquals("", initial.userEmail)
+    assertFalse(initial.hasActiveToken)
+
+    val connected = com.example.data.backup.GoogleDriveBackupManager.connectAccount(
+      context = context,
+      email = "kky.silver@gmail.com",
+      displayName = "KKY Silver",
+      accessToken = "ya29.test_access_token"
+    )
+    assertTrue(connected)
+
+    val activeState = com.example.data.backup.GoogleDriveBackupManager.getAccountState(context)
+    assertTrue(activeState.isConnected)
+    assertEquals("kky.silver@gmail.com", activeState.userEmail)
+    assertEquals("KKY Silver", activeState.displayName)
+    assertTrue(activeState.hasActiveToken)
+
+    com.example.data.backup.GoogleDriveBackupManager.disconnectAccount(context)
+    val afterDisconnect = com.example.data.backup.GoogleDriveBackupManager.getAccountState(context)
+    assertFalse(afterDisconnect.isConnected)
+    assertEquals("", afterDisconnect.userEmail)
+    assertEquals("", afterDisconnect.displayName)
+    assertFalse(afterDisconnect.hasActiveToken)
+  }
+
+  @Test
+  fun `test google drive multipart payload and profile parsers`() {
+    val metadata = org.json.JSONObject(com.example.data.backup.GoogleDriveBackupManager.buildDriveMetadataJson())
+    assertEquals("silver_erp_auto_backup.json", metadata.getString("name"))
+    assertEquals("application/json", metadata.getString("mimeType"))
+    val parents = metadata.getJSONArray("parents")
+    assertEquals(1, parents.length())
+    assertEquals("appDataFolder", parents.getString(0))
+
+    val imageMetadata = org.json.JSONObject(
+      com.example.data.backup.GoogleDriveBackupManager.buildDriveMetadataJson("img_test.jpg", "image/jpeg")
+    )
+    assertEquals("img_test.jpg", imageMetadata.getString("name"))
+    assertEquals("image/jpeg", imageMetadata.getString("mimeType"))
+    assertEquals("appDataFolder", imageMetadata.getJSONArray("parents").getString(0))
+
+    val multipart = com.example.data.backup.GoogleDriveBackupManager.buildMultipartUploadBody("{\"version\":1}")
+    assertEquals("multipart", multipart.type.type)
+    assertEquals("related", multipart.type.subtype)
+    assertEquals(2, multipart.parts.size)
+
+    val imageMultipart = com.example.data.backup.GoogleDriveBackupManager.buildMultipartBinaryUploadBody(
+      byteArrayOf(1, 2, 3),
+      "img_test.jpg",
+      "image/jpeg"
+    )
+    assertEquals("multipart", imageMultipart.type.type)
+    assertEquals("related", imageMultipart.type.subtype)
+    assertEquals(2, imageMultipart.parts.size)
+
+    val userInfoProfile = com.example.data.backup.GoogleDriveBackupManager.parseUserProfileJson(
+      """{"sub":"123","name":"Thiyagu Silver","email":"thiyagu@gmail.com","email_verified":true}"""
+    )
+    assertNotNull(userInfoProfile)
+    assertEquals("thiyagu@gmail.com", userInfoProfile!!.email)
+    assertEquals("Thiyagu Silver", userInfoProfile.displayName)
+
+    val driveAboutProfile = com.example.data.backup.GoogleDriveBackupManager.parseUserProfileJson(
+      """{"user":{"displayName":"Owner Name","emailAddress":"owner@gmail.com"}}"""
+    )
+    assertNotNull(driveAboutProfile)
+    assertEquals("owner@gmail.com", driveAboutProfile!!.email)
+    assertEquals("Owner Name", driveAboutProfile.displayName)
+
+    assertEquals(
+      "file_abc123",
+      com.example.data.backup.GoogleDriveBackupManager.parseDriveFileId("""{"files":[{"id":"file_abc123","name":"silver_erp_auto_backup.json"}]}""")
+    )
+    assertEquals(
+      "Invalid Credentials",
+      com.example.data.backup.GoogleDriveBackupManager.extractGoogleErrorMessage(
+        """{"error":{"code":401,"message":"Invalid Credentials"}}""",
+        401
+      )
+    )
+  }
+
+  @Test
+  fun `test cloud backup v2 omits base64 images and restores external staged drive photos`() {
+    kotlinx.coroutines.runBlocking {
+      val context = ApplicationProvider.getApplicationContext<Context>()
+      val db = androidx.room.Room.inMemoryDatabaseBuilder(
+        context,
+        com.example.data.local.AppDatabase::class.java
+      ).allowMainThreadQueries().build()
+
+      try {
+        val shopDao = db.shopDao()
+        val productDao = db.productDao()
+        val transactionDao = db.transactionDao()
+
+        val appImagesDir = java.io.File(context.filesDir, "app_images").apply { mkdirs() }
+        val imgFile = java.io.File(appImagesDir, "img_cloud_test.jpg")
+        imgFile.writeBytes(byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xD9.toByte()))
+        val imgUri = android.net.Uri.fromFile(imgFile).toString()
+
+        shopDao.insertShop(
+          com.example.data.model.Shop(
+            id = 1L,
+            shopName = "Kaveri Silver",
+            ownerName = "Kaveri",
+            phone = "9999999999",
+            address = "Salem"
+          )
+        )
+        productDao.insertProduct(
+          com.example.data.model.Product(
+            id = 10L,
+            productName = "Payal",
+            category = "Anklets",
+            imageUri = imgUri
+          )
+        )
+        transactionDao.insertTransaction(
+          Transaction(
+            id = 100L,
+            date = "2026-12-16",
+            shopId = 1L,
+            shopName = "Kaveri Silver",
+            type = TransactionType.DELIVERY.label,
+            weight = 100.0,
+            touch = 70.0,
+            pureWeight = 70.0,
+            imageUri = imgUri
+          )
+        )
+
+        val cloudJsonStr = com.example.data.backup.DataBackupManager.buildBackupJsonString(
+          context = context,
+          shopDao = shopDao,
+          productDao = productDao,
+          transactionDao = transactionDao,
+          includeImagesBase64 = false,
+          driveImages = mapOf("img_cloud_test.jpg" to "drive_photo_id_1")
+        )
+        val parsed = org.json.JSONObject(cloudJsonStr)
+        assertEquals(2, parsed.getInt("cloudBackupVersion"))
+        assertEquals(0, parsed.getJSONObject("images").length())
+        assertEquals("drive_photo_id_1", parsed.getJSONObject("driveImages").getString("img_cloud_test.jpg"))
+
+        // Wipe local DB and app_images, then restore from staged external file
+        com.example.data.backup.DataBackupManager.clearAllLocalImages(context)
+        transactionDao.deleteAllTransactions()
+        shopDao.deleteAllShops()
+        productDao.deleteAllProducts()
+        assertFalse(imgFile.exists())
+
+        val stagingDir = java.io.File(context.filesDir, "test_staging_restore").apply { mkdirs() }
+        val stagedImg = java.io.File(stagingDir, "img_cloud_test.jpg")
+        stagedImg.writeBytes(byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xD9.toByte()))
+
+        val restoreResult = com.example.data.backup.DataBackupManager.performRestoreFromContent(
+          context = context,
+          jsonStr = cloudJsonStr,
+          shopDao = shopDao,
+          productDao = productDao,
+          transactionDao = transactionDao,
+          externalImageFiles = mapOf("img_cloud_test.jpg" to stagedImg)
+        )
+        assertTrue(restoreResult.success)
+        assertEquals(1, restoreResult.restoredShops)
+        assertEquals(1, restoreResult.restoredProducts)
+        assertEquals(1, restoreResult.restoredTransactions)
+        assertEquals(1, restoreResult.restoredImages)
+        assertTrue(imgFile.exists())
+        stagingDir.deleteRecursively()
+      } finally {
+        db.close()
+        com.example.data.backup.DataBackupManager.clearAllLocalImages(context)
+      }
+    }
+  }
+
+  @Test
+  fun `test switching google account isolates local workspace and wipes old shop data`() {
+    kotlinx.coroutines.runBlocking {
+      val context = ApplicationProvider.getApplicationContext<Context>()
+      com.example.data.backup.GoogleDriveBackupManager.disconnectAccount(context, clearOwnerClaim = true)
+      val db = androidx.room.Room.inMemoryDatabaseBuilder(
+        context,
+        com.example.data.local.AppDatabase::class.java
+      ).allowMainThreadQueries().build()
+
+      try {
+        val shopDao = db.shopDao()
+        val productDao = db.productDao()
+        val transactionDao = db.transactionDao()
+
+        // Simulate Shop A active locally with an owner claim
+        shopDao.insertShop(
+          com.example.data.model.Shop(
+            id = 1L,
+            shopName = "Shop A Exclusive",
+            ownerName = "Owner A",
+            phone = "9000000001",
+            address = "Street A"
+          )
+        )
+        val appImagesDir = java.io.File(context.filesDir, "app_images").apply { mkdirs() }
+        val shopAImage = java.io.File(appImagesDir, "shop_a_bill.jpg")
+        shopAImage.writeBytes(byteArrayOf(1, 2, 3, 4))
+
+        context.getSharedPreferences("google_drive_backup_prefs", Context.MODE_PRIVATE).edit()
+          .putString("drive_local_owner_email", "shopa@gmail.com")
+          .putString("drive_email", "shopa@gmail.com")
+          .putBoolean("drive_connected", true)
+          .apply()
+
+        assertTrue(com.example.data.backup.GoogleDriveBackupManager.hasAssignedLocalOwner(context))
+
+        // Switch to Shop B (connectAccount + prepareWorkspaceForAccountSwitch)
+        com.example.data.backup.GoogleDriveBackupManager.connectAccount(
+          context = context,
+          email = "shopb@gmail.com",
+          displayName = "Shop B",
+          accessToken = "token_b"
+        )
+        com.example.data.backup.GoogleDriveBackupManager.prepareWorkspaceForAccountSwitch(
+          context = context,
+          prevOwner = "shopa@gmail.com",
+          newEmail = "shopb@gmail.com",
+          shopDao = shopDao,
+          productDao = productDao,
+          transactionDao = transactionDao
+        )
+
+        // Shop A's records and images must be completely wiped so Shop B never sees Shop A's data
+        assertEquals(0, shopDao.getShopCount().first())
+        assertFalse(shopAImage.exists())
+        assertEquals(
+          "shopb@gmail.com",
+          com.example.data.backup.GoogleDriveBackupManager.getAccountState(context).userEmail
+        )
+        // Verify local owner is updated to Shop B so autoRestoreIfDatabaseEmpty won't restore Shop A
+        assertTrue(com.example.data.backup.GoogleDriveBackupManager.hasAssignedLocalOwner(context))
+        val restoreCheck = com.example.data.backup.DataBackupManager.autoRestoreIfDatabaseEmpty(
+          context,
+          shopDao,
+          productDao,
+          transactionDao
+        )
+        assertFalse(restoreCheck.success)
+      } finally {
+        db.close()
+        com.example.data.backup.GoogleDriveBackupManager.disconnectAccount(context, clearOwnerClaim = true)
+        com.example.data.backup.DataBackupManager.clearAllLocalImages(context)
+        com.example.data.local.BusinessProfileManager.clearBusinessName(context)
+      }
+    }
+  }
+
+  @Test
+  fun `test editable business name persists in backup, formats reports, and resets on account switch`() {
+    kotlinx.coroutines.runBlocking {
+      val context = ApplicationProvider.getApplicationContext<Context>()
+      com.example.data.local.BusinessProfileManager.clearBusinessName(context)
+      assertEquals("Silver ERP", com.example.data.local.BusinessProfileManager.getBusinessName(context))
+
+      val saved = com.example.data.local.BusinessProfileManager.setBusinessName(context, "  Praveen Silvers - Madurai  ")
+      assertEquals("Praveen Silvers - Madurai", saved)
+      assertEquals("Praveen Silvers - Madurai", com.example.data.local.BusinessProfileManager.getBusinessName(context))
+
+      val textReport = StatementCalculator.formatReportText(
+        shopName = "Shop A",
+        rows = emptyList(),
+        totalDelivery = 0.0,
+        totalReturn = 0.0,
+        currentHold = 0.0,
+        strings = EnglishStrings,
+        businessName = saved
+      )
+      assertTrue(textReport.startsWith("Praveen Silvers - Madurai\n"))
+
+      val db = androidx.room.Room.inMemoryDatabaseBuilder(
+        context,
+        com.example.data.local.AppDatabase::class.java
+      ).allowMainThreadQueries().build()
+
+      try {
+        val shopDao = db.shopDao()
+        val productDao = db.productDao()
+        val transactionDao = db.transactionDao()
+
+        val backupJson = com.example.data.backup.DataBackupManager.buildBackupJsonString(
+          context = context,
+          shopDao = shopDao,
+          productDao = productDao,
+          transactionDao = transactionDao,
+          includeImagesBase64 = false
+        )
+        val parsed = org.json.JSONObject(backupJson)
+        assertEquals("Praveen Silvers - Madurai", parsed.getString("businessName"))
+
+        // Switching accounts wipes businessName so another shop starts clean
+        com.example.data.backup.GoogleDriveBackupManager.prepareWorkspaceForAccountSwitch(
+          context = context,
+          prevOwner = "praveen@gmail.com",
+          newEmail = "other@gmail.com",
+          shopDao = shopDao,
+          productDao = productDao,
+          transactionDao = transactionDao
+        )
+        assertEquals("Silver ERP", com.example.data.local.BusinessProfileManager.getBusinessName(context))
+
+        // Restoring Praveen's backup restores Praveen's businessName
+        val restoreResult = com.example.data.backup.DataBackupManager.performRestoreFromContent(
+          context = context,
+          jsonStr = backupJson,
+          shopDao = shopDao,
+          productDao = productDao,
+          transactionDao = transactionDao
+        )
+        assertTrue(restoreResult.success)
+        assertEquals("Praveen Silvers - Madurai", com.example.data.local.BusinessProfileManager.getBusinessName(context))
+
+        // Clearing or blanking businessName falls back cleanly to neutral "Silver ERP"
+        val fallback = com.example.data.local.BusinessProfileManager.setBusinessName(context, "   ")
+        assertEquals("Silver ERP", fallback)
+      } finally {
+        db.close()
+        com.example.data.local.BusinessProfileManager.clearBusinessName(context)
+        com.example.data.backup.GoogleDriveBackupManager.disconnectAccount(context, clearOwnerClaim = true)
+      }
+    }
+  }
+
+  @Test
+  fun `test repairMismatchedShopIds and backup restore resolves transaction shopId by shopName`() {
+    kotlinx.coroutines.runBlocking {
+      val context = ApplicationProvider.getApplicationContext<Context>()
+      val db = androidx.room.Room.inMemoryDatabaseBuilder(
+        context,
+        com.example.data.local.AppDatabase::class.java
+      ).allowMainThreadQueries().build()
+
+      try {
+        val shopDao = db.shopDao()
+        val productDao = db.productDao()
+        val transactionDao = db.transactionDao()
+
+        shopDao.insertShop(
+          com.example.data.model.Shop(
+            id = 1798000000004L,
+            shopName = "Annamalai Silver",
+            ownerName = "Annamalai",
+            phone = "9000010004",
+            address = "Salem"
+          )
+        )
+        transactionDao.insertTransaction(
+          Transaction(
+            id = 5001L,
+            date = "2026-12-16",
+            shopId = 1797362598997L, // Stale/mismatched ID not in shops table
+            shopName = "annamalai silver ",
+            type = TransactionType.DELIVERY.label,
+            weight = 100.0,
+            touch = 80.0,
+            pureWeight = 80.0
+          )
+        )
+
+        val repairedCount = transactionDao.repairMismatchedShopIds()
+        assertEquals(1, repairedCount)
+        assertEquals(1798000000004L, transactionDao.getTransactionById(5001L)?.shopId)
+
+        // Also verify performRestoreFromContent resolves stale shopIds on JSON import
+        val brokenJson = """
+          {
+            "version": 1,
+            "shops": [
+              {"id": 2001, "shopName": "Kaveri Jewellers", "ownerName": "Priya", "phone": "9000010001", "address": "Salem"}
+            ],
+            "products": [],
+            "transactions": [
+              {"id": 9001, "date": "2026-12-16", "shopId": 999999, "shopName": "Kaveri Jewellers", "type": "Delivery", "weight": 200.0, "touch": 75.0, "pureWeight": 150.0}
+            ],
+            "images": {}
+          }
+        """.trimIndent()
+
+        val restoreResult = com.example.data.backup.DataBackupManager.performRestoreFromContent(
+          context = context,
+          jsonStr = brokenJson,
+          shopDao = shopDao,
+          productDao = productDao,
+          transactionDao = transactionDao
+        )
+        assertTrue(restoreResult.success)
+        assertEquals(2001L, transactionDao.getTransactionById(9001L)?.shopId)
+      } finally {
+        db.close()
+      }
+    }
   }
 }

@@ -10,6 +10,7 @@ import android.provider.MediaStore
 import android.util.Base64
 import android.util.Log
 import androidx.core.content.edit
+import com.example.data.local.BusinessProfileManager
 import com.example.data.local.ProductDao
 import com.example.data.local.ShopDao
 import com.example.data.local.TransactionDao
@@ -54,7 +55,8 @@ data class RestoreResult(
     val restoredShops: Int = 0,
     val restoredProducts: Int = 0,
     val restoredTransactions: Int = 0,
-    val restoredImages: Int = 0
+    val restoredImages: Int = 0,
+    val resolutionIntent: android.app.PendingIntent? = null
 )
 
 object DataBackupManager {
@@ -283,46 +285,76 @@ object DataBackupManager {
         return if (primary.exists()) primary else publicFile
     }
 
-    suspend fun buildBackupJsonString(
+    fun collectReferencedImageFiles(
         context: Context,
-        shopDao: ShopDao,
-        productDao: ProductDao,
-        transactionDao: TransactionDao
-    ): String = withContext(Dispatchers.IO) {
-        val shops = shopDao.getAllShops().first()
-        val products = productDao.getAllProducts().first()
-        val transactions = transactionDao.getAllTransactions().first()
-
-        val imagesMap = mutableMapOf<String, String>()
-
-        fun extractAndEncodeImages(rawUriStr: String) {
+        products: List<Product>,
+        transactions: List<Transaction>
+    ): Map<String, File> {
+        val result = linkedMapOf<String, File>()
+        fun collect(rawUriStr: String) {
             if (rawUriStr.isBlank()) return
             val uris = ImageUtils.parseImageUris(rawUriStr)
             for (uriStr in uris) {
                 try {
                     val file = resolveImageFile(context, uriStr)
                     if (file != null && file.exists() && file.isFile) {
-                        val fileName = file.name
-                        if (!imagesMap.containsKey(fileName)) {
-                            val bytes = file.readBytes()
-                            if (bytes.isNotEmpty()) {
-                                val base64Str = Base64.encodeToString(bytes, Base64.NO_WRAP)
-                                imagesMap[fileName] = base64Str
-                            }
-                        }
+                        result.putIfAbsent(file.name, file)
                     }
                 } catch (e: Exception) {
-                    Log.e(TAG, "Failed to encode image to Base64: $uriStr", e)
+                    Log.w(TAG, "Failed to resolve image file: $uriStr", e)
+                }
+            }
+        }
+        products.forEach { collect(it.imageUri) }
+        transactions.forEach { collect(it.imageUri) }
+        return result
+    }
+
+    fun clearAllLocalImages(context: Context) {
+        val appImagesDir = File(context.filesDir, APP_IMAGES_DIR_NAME)
+        if (!appImagesDir.exists()) return
+        appImagesDir.listFiles()?.forEach { file ->
+            try {
+                if (file.isFile) file.delete()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    suspend fun buildBackupJsonString(
+        context: Context,
+        shopDao: ShopDao,
+        productDao: ProductDao,
+        transactionDao: TransactionDao,
+        includeImagesBase64: Boolean = true,
+        driveImages: Map<String, String> = emptyMap()
+    ): String = withContext(Dispatchers.IO) {
+        val shops = shopDao.getAllShops().first()
+        val products = productDao.getAllProducts().first()
+        val transactions = transactionDao.getAllTransactions().first()
+
+        val imagesMap = mutableMapOf<String, String>()
+        if (includeImagesBase64) {
+            val referencedFiles = collectReferencedImageFiles(context, products, transactions)
+            referencedFiles.forEach { (fileName, file) ->
+                try {
+                    val bytes = file.readBytes()
+                    if (bytes.isNotEmpty()) {
+                        imagesMap[fileName] = Base64.encodeToString(bytes, Base64.NO_WRAP)
+                    }
+                } catch (e: Exception) {
+                    Log.e(TAG, "Failed to encode image to Base64: ${file.absolutePath}", e)
                 }
             }
         }
 
-        products.forEach { extractAndEncodeImages(it.imageUri) }
-        transactions.forEach { extractAndEncodeImages(it.imageUri) }
-
         val rootJson = JSONObject()
         rootJson.put("version", 1)
+        if (!includeImagesBase64) {
+            rootJson.put("cloudBackupVersion", 2)
+        }
         rootJson.put("appName", "Silver ERP")
+        rootJson.put("businessName", BusinessProfileManager.getBusinessName(context))
         val now = System.currentTimeMillis()
         rootJson.put("timestamp", now)
         val dateFormat = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault())
@@ -381,12 +413,20 @@ object DataBackupManager {
         }
         rootJson.put("transactions", txsArray)
 
-        // Images Object
+        // Images Object (Base64 for portable local/URI backups, empty {} for cloud v2)
         val imagesJson = JSONObject()
         imagesMap.forEach { (fileName, base64) ->
             imagesJson.put(fileName, base64)
         }
         rootJson.put("images", imagesJson)
+
+        if (driveImages.isNotEmpty()) {
+            val driveImagesJson = JSONObject()
+            driveImages.forEach { (fileName, driveId) ->
+                driveImagesJson.put(fileName, driveId)
+            }
+            rootJson.put("driveImages", driveImagesJson)
+        }
 
         rootJson.toString(2)
     }
@@ -519,6 +559,15 @@ object DataBackupManager {
     ): RestoreResult = backupMutex.withLock {
         withContext(Dispatchers.IO) {
             try {
+                // If an active Google account already owns this device workspace (e.g., new shop starting clean),
+                // do not silently overwrite it with an older local Documents/ERP file from another session.
+                if (GoogleDriveBackupManager.hasAssignedLocalOwner(context)) {
+                    return@withContext RestoreResult(
+                        success = false,
+                        message = "Workspace managed by connected Google Drive account."
+                    )
+                }
+
                 val shopCount = shopDao.getShopCount().first()
                 val prodCount = productDao.getAllProducts().first().size
                 val txCount = transactionDao.getAllTransactions().first().size
@@ -578,7 +627,8 @@ object DataBackupManager {
         jsonStr: String,
         shopDao: ShopDao,
         productDao: ProductDao,
-        transactionDao: TransactionDao
+        transactionDao: TransactionDao,
+        externalImageFiles: Map<String, File> = emptyMap()
     ): RestoreResult = withContext(Dispatchers.IO) {
         try {
             val rootJson = JSONObject(jsonStr)
@@ -663,20 +713,45 @@ object DataBackupManager {
                 )
             }
 
-            // Override existing images
+            // Override existing images (preserving any pre-resolved externalImageFiles already in app_images)
             val appImagesDir = File(context.filesDir, APP_IMAGES_DIR_NAME).apply { if (!exists()) mkdirs() }
+            val preservedNames = externalImageFiles.mapNotNull { (fileName, srcFile) ->
+                if (srcFile.exists() && srcFile.parentFile?.absolutePath == appImagesDir.absolutePath) {
+                    fileName
+                } else {
+                    null
+                }
+            }.toSet()
+
             appImagesDir.listFiles()?.forEach { file ->
                 try {
-                    if (file.isFile) file.delete()
+                    if (file.isFile && !preservedNames.contains(file.name)) file.delete()
                 } catch (_: Exception) {
                 }
             }
 
             var restoredImagesCount = 0
+            externalImageFiles.forEach { (fileName, srcFile) ->
+                try {
+                    if (srcFile.exists() && srcFile.isFile) {
+                        val targetFile = File(appImagesDir, fileName)
+                        if (srcFile.absolutePath != targetFile.absolutePath) {
+                            srcFile.copyTo(targetFile, overwrite = true)
+                        }
+                        restoredImagesCount++
+                    }
+                } catch (e: Exception) {
+                    Log.e(TAG, "Failed to restore external image file: $fileName", e)
+                }
+            }
+
             parsedImages.forEach { (fileName, bytes) ->
                 try {
-                    File(appImagesDir, fileName).writeBytes(bytes)
-                    restoredImagesCount++
+                    val targetFile = File(appImagesDir, fileName)
+                    if (!externalImageFiles.containsKey(fileName)) {
+                        restoredImagesCount++
+                    }
+                    targetFile.writeBytes(bytes)
                 } catch (e: Exception) {
                     Log.e(TAG, "Failed to restore image file: $fileName", e)
                 }
@@ -702,6 +777,11 @@ object DataBackupManager {
                 return ImageUtils.joinImageUris(fixedUris)
             }
 
+            val shopIdSet = parsedShops.map { it.id }.toHashSet()
+            val shopIdByName = parsedShops
+                .filter { it.shopName.isNotBlank() }
+                .associate { it.shopName.trim().lowercase(Locale.ROOT) to it.id }
+
             // Override existing database records completely
             transactionDao.deleteAllTransactions()
             shopDao.deleteAllShops()
@@ -716,7 +796,22 @@ object DataBackupManager {
             }
 
             parsedTransactions.forEach { tx ->
-                transactionDao.insertTransaction(tx.copy(imageUri = fixImageUri(tx.imageUri)))
+                val resolvedShopId = if (tx.shopId in shopIdSet) {
+                    tx.shopId
+                } else {
+                    shopIdByName[tx.shopName.trim().lowercase(Locale.ROOT)] ?: tx.shopId
+                }
+                transactionDao.insertTransaction(
+                    tx.copy(
+                        shopId = resolvedShopId,
+                        imageUri = fixImageUri(tx.imageUri)
+                    )
+                )
+            }
+
+            val restoredBusinessName = rootJson.optString("businessName", "").trim()
+            if (restoredBusinessName.isNotBlank()) {
+                BusinessProfileManager.setBusinessName(context, restoredBusinessName)
             }
 
             Log.d(
@@ -791,6 +886,36 @@ object DataBackupManager {
                 transactionCount = txCount,
                 imageCount = imgCount,
                 fileSizeFormatted = sizeFormatted
+            )
+        } catch (e: java.io.FileNotFoundException) {
+            Log.w(TAG, "Backup file not accessible by current app UID yet: ${e.message}")
+            val primary = getPrimaryBackupFile(context)
+            BackupFileInfo(
+                fileExists = false,
+                filePath = primary.absolutePath,
+                publicFolderPath = documentsDisplayPath,
+                lastModifiedMs = 0L,
+                formattedDate = "No backup created yet",
+                shopCount = 0,
+                productCount = 0,
+                transactionCount = 0,
+                imageCount = 0,
+                fileSizeFormatted = "0 KB"
+            )
+        } catch (e: SecurityException) {
+            Log.w(TAG, "Backup file permission denied by Scoped Storage: ${e.message}")
+            val primary = getPrimaryBackupFile(context)
+            BackupFileInfo(
+                fileExists = false,
+                filePath = primary.absolutePath,
+                publicFolderPath = documentsDisplayPath,
+                lastModifiedMs = 0L,
+                formattedDate = "No backup created yet",
+                shopCount = 0,
+                productCount = 0,
+                transactionCount = 0,
+                imageCount = 0,
+                fileSizeFormatted = "0 KB"
             )
         } catch (e: Exception) {
             Log.e(TAG, "Error reading backup file info", e)

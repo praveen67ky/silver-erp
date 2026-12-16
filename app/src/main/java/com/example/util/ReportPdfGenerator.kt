@@ -14,6 +14,7 @@ import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
 import android.text.TextUtils
+import android.util.LruCache
 import androidx.core.content.FileProvider
 import coil.imageLoader
 import coil.request.CachePolicy
@@ -51,7 +52,11 @@ object ReportPdfGenerator {
     private const val ROW_HEIGHT_WITH_IMAGES = 76f
     private const val ROW_HEIGHT_WITH_SHOP = 34f
     private const val ROW_HEIGHT_DEFAULT = 26f
-    private const val PDF_IMAGE_MAX_DIM = 640
+    private const val PDF_PAGES_PER_CHUNK_TEXT_ONLY = 25
+    private const val PDF_PAGES_PER_CHUNK_WITH_IMAGES = 15
+    private const val PDF_PAGES_PER_CHUNK_PRODUCTS = 10
+    private const val PDF_IMAGE_MAX_DIM = 2048
+    private const val BITMAP_CACHE_MAX_BYTES = 48 * 1024 * 1024
     private const val MAX_IMAGE_BITMAP_HEIGHT = 16384f
 
     internal data class TableColumnLayout(
@@ -79,10 +84,10 @@ object ReportPdfGenerator {
         totalReturn: Double,
         currentHold: Double,
         strings: AppStrings = EnglishStrings,
-        isAllShops: Boolean = shopName == strings.allShops
+        isAllShops: Boolean = shopName == strings.allShops,
+        businessName: String = "Silver ERP"
     ): Uri = withContext(Dispatchers.IO) {
-        val pdfDocument = PdfDocument()
-
+        val bitmapCache = createBitmapCache()
         try {
             val paints = createPaints()
             val showShopInRows = isAllShops
@@ -107,18 +112,19 @@ object ReportPdfGenerator {
             )
 
             val totalPages = pages.size
-            pages.forEachIndexed { pageIndex, indexRange ->
-                coroutineContext.ensureActive()
+            val hasAnyImages = rows.any { it.transaction.imageUri.isNotBlank() }
+            val pagesPerChunk = if (hasAnyImages) PDF_PAGES_PER_CHUNK_WITH_IMAGES else PDF_PAGES_PER_CHUNK_TEXT_ONLY
+            val outFile = createOutputFile(context, shopName, "pdf")
+            writeChunkedPdf(context, totalPages, pagesPerChunk, outFile) { canvas, pageIndex ->
+                val indexRange = pages[pageIndex]
                 val pageBitmaps = loadRowBitmaps(
                     context = context,
                     rows = rows,
                     indices = indexRange,
-                    maxDimension = PDF_IMAGE_MAX_DIM
+                    maxDimension = PDF_IMAGE_MAX_DIM,
+                    bitmapCache = bitmapCache
                 )
                 val pageNumber = pageIndex + 1
-                val pageInfo = PdfDocument.PageInfo.Builder(PAGE_WIDTH, PAGE_HEIGHT, pageNumber).create()
-                val page = pdfDocument.startPage(pageInfo)
-                val canvas = page.canvas
 
                 var currentY = if (pageNumber == 1) {
                     val afterBanner = drawBannerAndSummary(
@@ -128,7 +134,8 @@ object ReportPdfGenerator {
                         totalDelivery = totalDelivery,
                         totalReturn = totalReturn,
                         currentHold = currentHold,
-                        strings = strings
+                        strings = strings,
+                        businessName = businessName
                     )
                     drawTableHeader(canvas, paints, afterBanner, strings, layout, includePhotoColumn = true)
                 } else {
@@ -158,17 +165,11 @@ object ReportPdfGenerator {
                 }
 
                 drawFooter(canvas, paints, generatedOn, pageNumber, totalPages, PAGE_HEIGHT.toFloat(), strings)
-                pdfDocument.finishPage(page)
-            }
-
-            val outFile = createOutputFile(context, shopName, "pdf")
-            FileOutputStream(outFile).use { fos ->
-                pdfDocument.writeTo(fos)
             }
 
             FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", outFile)
         } finally {
-            pdfDocument.close()
+            bitmapCache.evictAll()
         }
     }
 
@@ -180,7 +181,8 @@ object ReportPdfGenerator {
         totalReturn: Double,
         currentHold: Double,
         strings: AppStrings = EnglishStrings,
-        isAllShops: Boolean = shopName == strings.allShops
+        isAllShops: Boolean = shopName == strings.allShops,
+        businessName: String = "Silver ERP"
     ): Uri = withContext(Dispatchers.IO) {
         val paints = createPaints()
         val showShopInRows = isAllShops
@@ -218,7 +220,8 @@ object ReportPdfGenerator {
                 totalDelivery = totalDelivery,
                 totalReturn = totalReturn,
                 currentHold = currentHold,
-                strings = strings
+                strings = strings,
+                businessName = businessName
             )
             var currentY = drawTableHeader(canvas, paints, afterBanner, strings, layout, includePhotoColumn = false)
 
@@ -264,7 +267,7 @@ object ReportPdfGenerator {
             logicalHeight * 2f <= preferredCap -> 2f
             logicalHeight <= preferredCap -> preferredCap / logicalHeight
             logicalHeight <= MAX_IMAGE_BITMAP_HEIGHT -> 1f
-            else -> (MAX_IMAGE_BITMAP_HEIGHT / logicalHeight).coerceAtLeast(0.45f)
+            else -> MAX_IMAGE_BITMAP_HEIGHT / logicalHeight
         }
     }
 
@@ -469,10 +472,10 @@ object ReportPdfGenerator {
     suspend fun generateProductsPdf(
         context: Context,
         products: List<Product>,
-        strings: AppStrings = EnglishStrings
+        strings: AppStrings = EnglishStrings,
+        businessName: String = "Silver ERP"
     ): Uri = withContext(Dispatchers.IO) {
-        val pdfDocument = PdfDocument()
-
+        val bitmapCache = createBitmapCache()
         try {
             val paints = createPaints()
             val rowHeights = computeProductRowHeights(products)
@@ -488,21 +491,22 @@ object ReportPdfGenerator {
             )
 
             val totalPages = pages.size
-            pages.forEachIndexed { pageIndex, indexRange ->
+            val outFile = createOutputFile(context, "Products_Catalog", "pdf")
+            writeChunkedPdf(context, totalPages, PDF_PAGES_PER_CHUNK_PRODUCTS, outFile) { canvas, pageIndex ->
+                val indexRange = pages[pageIndex]
                 val pageBitmaps = loadProductBitmaps(
                     context = context,
                     products = products,
                     indices = indexRange,
-                    maxDimension = PDF_IMAGE_MAX_DIM
+                    maxDimension = PDF_IMAGE_MAX_DIM,
+                    bitmapCache = bitmapCache
                 )
                 val pageNumber = pageIndex + 1
-                val pageInfo = PdfDocument.PageInfo.Builder(PAGE_WIDTH, PAGE_HEIGHT, pageNumber).create()
-                val page = pdfDocument.startPage(pageInfo)
-                val canvas = page.canvas
 
                 var currentY = if (pageNumber == 1) {
+                    val headerTitle = businessName.trim().ifBlank { "Silver ERP" }
                     canvas.drawRect(0f, 0f, PAGE_WIDTH.toFloat(), 74f, paints.headerBg)
-                    canvas.drawText("KKY SILVERS - Salem", MARGIN_X, 32f, paints.title)
+                    drawSingleLineText(canvas, headerTitle, paints.title, MARGIN_X, 32f, PAGE_WIDTH - (2 * MARGIN_X))
                     drawTextMultiline(
                         canvas,
                         strings.productsPdfTitle,
@@ -552,17 +556,80 @@ object ReportPdfGenerator {
                 }
 
                 drawFooter(canvas, paints, generatedOn, pageNumber, totalPages, PAGE_HEIGHT.toFloat(), strings)
-                pdfDocument.finishPage(page)
-            }
-
-            val outFile = createOutputFile(context, "Products_Catalog", "pdf")
-            FileOutputStream(outFile).use { fos ->
-                pdfDocument.writeTo(fos)
             }
 
             FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", outFile)
         } finally {
-            pdfDocument.close()
+            bitmapCache.evictAll()
+        }
+    }
+
+    private fun createBitmapCache(): LruCache<String, Bitmap> {
+        return object : LruCache<String, Bitmap>(BITMAP_CACHE_MAX_BYTES) {
+            override fun sizeOf(key: String, value: Bitmap): Int {
+                return value.allocationByteCount.coerceAtLeast(1)
+            }
+        }
+    }
+
+    private suspend fun writeChunkedPdf(
+        context: Context,
+        totalPages: Int,
+        pagesPerChunk: Int,
+        outFile: File,
+        renderPage: suspend (canvas: Canvas, pageIndex: Int) -> Unit
+    ) = withContext(Dispatchers.IO) {
+        if (totalPages <= pagesPerChunk) {
+            val pdfDocument = PdfDocument()
+            try {
+                for (pageIndex in 0 until totalPages) {
+                    coroutineContext.ensureActive()
+                    val pageInfo = PdfDocument.PageInfo.Builder(PAGE_WIDTH, PAGE_HEIGHT, pageIndex + 1).create()
+                    val page = pdfDocument.startPage(pageInfo)
+                    renderPage(page.canvas, pageIndex)
+                    pdfDocument.finishPage(page)
+                }
+                FileOutputStream(outFile).use { fos ->
+                    pdfDocument.writeTo(fos)
+                }
+            } finally {
+                pdfDocument.close()
+            }
+            return@withContext
+        }
+
+        val tempDir = File(context.cacheDir, "pdf_chunks_${System.nanoTime()}").apply { mkdirs() }
+        val chunkFiles = mutableListOf<File>()
+        try {
+            var chunkIndex = 0
+            var chunkStart = 0
+            while (chunkStart < totalPages) {
+                coroutineContext.ensureActive()
+                val chunkEnd = minOf(chunkStart + pagesPerChunk, totalPages)
+                val chunkFile = File(tempDir, "chunk_${chunkIndex++}.pdf")
+                val pdfDocument = PdfDocument()
+                try {
+                    for (pageIndex in chunkStart until chunkEnd) {
+                        coroutineContext.ensureActive()
+                        val localPageNumber = (pageIndex - chunkStart) + 1
+                        val pageInfo = PdfDocument.PageInfo.Builder(PAGE_WIDTH, PAGE_HEIGHT, localPageNumber).create()
+                        val page = pdfDocument.startPage(pageInfo)
+                        renderPage(page.canvas, pageIndex)
+                        pdfDocument.finishPage(page)
+                    }
+                    FileOutputStream(chunkFile).use { fos ->
+                        pdfDocument.writeTo(fos)
+                    }
+                } finally {
+                    pdfDocument.close()
+                }
+                chunkFiles.add(chunkFile)
+                chunkStart = chunkEnd
+            }
+
+            PdfChunkMerger.merge(chunkFiles, outFile)
+        } finally {
+            tempDir.deleteRecursively()
         }
     }
 
@@ -575,8 +642,12 @@ object ReportPdfGenerator {
     private suspend fun loadHighResBitmap(
         context: Context,
         uriStr: String,
-        maxDimension: Int
+        maxDimension: Int,
+        bitmapCache: LruCache<String, Bitmap>
     ): Bitmap? {
+        bitmapCache.get(uriStr)?.let { cached ->
+            if (!cached.isRecycled) return cached
+        }
         return try {
             val dataModel: Any = if (uriStr.startsWith("data:image/")) {
                 val base64Data = uriStr.substringAfter("base64,")
@@ -593,9 +664,13 @@ object ReportPdfGenerator {
                 .precision(Precision.INEXACT)
                 .build()
             val result = context.imageLoader.execute(request)
-            (result as? SuccessResult)?.drawable?.let { drawable ->
+            val decoded = (result as? SuccessResult)?.drawable?.let { drawable ->
                 (drawable as? BitmapDrawable)?.bitmap
             }
+            if (decoded != null && !decoded.isRecycled) {
+                bitmapCache.put(uriStr, decoded)
+            }
+            decoded
         } catch (_: Exception) {
             null
         }
@@ -605,39 +680,62 @@ object ReportPdfGenerator {
         context: Context,
         products: List<Product>,
         indices: List<Int>,
-        maxDimension: Int
+        maxDimension: Int,
+        bitmapCache: LruCache<String, Bitmap>
     ): Map<Int, Bitmap> = coroutineScope {
-        val jobs = indices.mapNotNull { idx ->
+        val rowToUri = mutableMapOf<Int, String>()
+        val uniqueUris = linkedSetOf<String>()
+        for (idx in indices) {
             val firstUri = ImageUtils.parseImageUris(products[idx].imageUri).firstOrNull()
                 ?: products[idx].imageUri.trim().takeIf { it.isNotBlank() }
-                ?: return@mapNotNull null
+                ?: continue
+            rowToUri[idx] = firstUri
+            uniqueUris.add(firstUri)
+        }
+        if (uniqueUris.isEmpty()) return@coroutineScope emptyMap()
 
+        val uriToBitmap = uniqueUris.map { uriStr ->
             async(Dispatchers.IO) {
-                loadHighResBitmap(context, firstUri, maxDimension)?.let { idx to it }
+                loadHighResBitmap(context, uriStr, maxDimension, bitmapCache)?.let { uriStr to it }
+            }
+        }.awaitAll().filterNotNull().toMap()
+
+        buildMap {
+            for ((idx, uriStr) in rowToUri) {
+                uriToBitmap[uriStr]?.let { put(idx, it) }
             }
         }
-        jobs.awaitAll().filterNotNull().toMap()
     }
 
     private suspend fun loadRowBitmaps(
         context: Context,
         rows: List<StatementRow>,
         indices: List<Int>,
-        maxDimension: Int
+        maxDimension: Int,
+        bitmapCache: LruCache<String, Bitmap>
     ): Map<Int, List<Bitmap>> = coroutineScope {
-        val jobs = indices.mapNotNull { idx ->
-            val row = rows[idx]
-            val uris = ImageUtils.parseImageUris(row.transaction.imageUri).take(MAX_THUMBS_PER_ROW)
-            if (uris.isEmpty()) return@mapNotNull null
-
-            async(Dispatchers.IO) {
-                val bitmaps = uris.mapNotNull { uriStr ->
-                    loadHighResBitmap(context, uriStr, maxDimension)
-                }
-                idx to bitmaps
+        val rowToUris = mutableMapOf<Int, List<String>>()
+        val uniqueUris = linkedSetOf<String>()
+        for (idx in indices) {
+            val uris = ImageUtils.parseImageUris(rows[idx].transaction.imageUri).take(MAX_THUMBS_PER_ROW)
+            if (uris.isNotEmpty()) {
+                rowToUris[idx] = uris
+                uniqueUris.addAll(uris)
             }
         }
-        jobs.awaitAll().toMap()
+        if (uniqueUris.isEmpty()) return@coroutineScope emptyMap()
+
+        val uriToBitmap = uniqueUris.map { uriStr ->
+            async(Dispatchers.IO) {
+                loadHighResBitmap(context, uriStr, maxDimension, bitmapCache)?.let { uriStr to it }
+            }
+        }.awaitAll().filterNotNull().toMap()
+
+        buildMap {
+            for ((idx, uris) in rowToUris) {
+                put(idx, uris.mapNotNull { uriToBitmap[it] })
+            }
+        }
     }
 
     private fun createOutputFile(context: Context, shopName: String, extension: String): File {
@@ -654,10 +752,12 @@ object ReportPdfGenerator {
         totalDelivery: Double,
         totalReturn: Double,
         currentHold: Double,
-        strings: AppStrings
+        strings: AppStrings,
+        businessName: String = "Silver ERP"
     ): Float {
+        val headerTitle = businessName.trim().ifBlank { "Silver ERP" }
         canvas.drawRect(0f, 0f, PAGE_WIDTH.toFloat(), 74f, paints.headerBg)
-        canvas.drawText("KKY SILVERS - Salem", MARGIN_X, 32f, paints.title)
+        drawSingleLineText(canvas, headerTitle, paints.title, MARGIN_X, 32f, PAGE_WIDTH - (2 * MARGIN_X))
         drawTextMultiline(canvas, "${strings.pdfShopPrefix} $shopName", paints.subtitle, MARGIN_X, 44f, PAGE_WIDTH - (2 * MARGIN_X))
 
         val summaryRect = RectF(MARGIN_X, 88f, PAGE_WIDTH - MARGIN_X, 122f)

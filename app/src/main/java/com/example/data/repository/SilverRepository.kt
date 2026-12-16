@@ -6,6 +6,7 @@ import com.example.data.backup.BackupResult
 import com.example.data.backup.DataBackupManager
 import com.example.data.backup.GoogleDriveBackupManager
 import com.example.data.backup.RestoreResult
+import com.example.data.local.BusinessProfileManager
 import com.example.data.local.ProductDao
 import com.example.data.local.ShopDao
 import com.example.data.local.TransactionDao
@@ -59,11 +60,19 @@ class SilverRepository(
 
     private suspend fun triggerAutoBackup() {
         DataBackupManager.createAutoBackup(context, shopDao, productDao, transactionDao)
-        GoogleDriveBackupManager.autoSyncIfConnected(context, shopDao, productDao, transactionDao)
+        GoogleDriveBackupManager.scheduleAutoSync(context, shopDao, productDao, transactionDao)
     }
 
     suspend fun checkAndAutoRestoreBackup(): RestoreResult {
         return DataBackupManager.autoRestoreIfDatabaseEmpty(context, shopDao, productDao, transactionDao)
+    }
+
+    suspend fun repairOrphanedTransactionShopIds(): Int {
+        val repaired = transactionDao.repairMismatchedShopIds()
+        if (repaired > 0) {
+            triggerAutoBackup()
+        }
+        return repaired
     }
 
     suspend fun performManualBackup(): BackupResult {
@@ -86,24 +95,47 @@ class SilverRepository(
         return DataBackupManager.getBackupFileInfo(context)
     }
 
+    fun getBusinessName(): String {
+        return BusinessProfileManager.getBusinessName(context)
+    }
+
+    suspend fun saveBusinessName(name: String): String {
+        val saved = BusinessProfileManager.setBusinessName(context, name)
+        triggerAutoBackup()
+        return saved
+    }
+
     fun getGoogleDriveState(): com.example.data.backup.GoogleDriveAccountState {
         return GoogleDriveBackupManager.getAccountState(context)
     }
 
-    fun connectGoogleDrive(email: String): Boolean {
-        return GoogleDriveBackupManager.connectAccount(context, email)
+    suspend fun connectGoogleDrive(
+        email: String,
+        displayName: String = "",
+        accessToken: String = ""
+    ): com.example.data.backup.DriveSyncResult {
+        return GoogleDriveBackupManager.connectAndInitializeAccount(
+            context = context,
+            email = email,
+            displayName = displayName,
+            accessToken = accessToken,
+            shopDao = shopDao,
+            productDao = productDao,
+            transactionDao = transactionDao
+        )
     }
 
-    fun disconnectGoogleDrive() {
+    suspend fun disconnectGoogleDrive() {
         GoogleDriveBackupManager.disconnectAccount(context)
+        com.example.data.backup.GoogleDriveAuthHelper.signOutGoogle(context)
     }
 
-    suspend fun syncToGoogleDriveNow(): com.example.data.backup.DriveSyncResult {
-        return GoogleDriveBackupManager.syncToDrive(context, shopDao, productDao, transactionDao)
+    suspend fun syncToGoogleDriveNow(accessToken: String = ""): com.example.data.backup.DriveSyncResult {
+        return GoogleDriveBackupManager.syncToDrive(context, shopDao, productDao, transactionDao, accessToken)
     }
 
-    suspend fun restoreFromGoogleDriveNow(): RestoreResult {
-        return GoogleDriveBackupManager.restoreFromDrive(context, shopDao, productDao, transactionDao)
+    suspend fun restoreFromGoogleDriveNow(accessToken: String = ""): RestoreResult {
+        return GoogleDriveBackupManager.restoreFromDrive(context, shopDao, productDao, transactionDao, accessToken)
     }
 
     fun getTransactionsByShop(shopId: Long): Flow<List<Transaction>> =

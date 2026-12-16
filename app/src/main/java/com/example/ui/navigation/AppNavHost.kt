@@ -27,6 +27,7 @@ import com.example.ui.localization.AppLanguage
 import com.example.ui.localization.EnglishStrings
 import com.example.ui.localization.LocalAppLanguage
 import com.example.ui.localization.LocalAppStrings
+import com.example.ui.localization.LocalBusinessName
 import com.example.ui.localization.TamilStrings
 import com.example.ui.screens.dashboard.DashboardScreen
 import com.example.ui.screens.login.LoginScreen
@@ -71,9 +72,13 @@ fun MainAppStructure(
     val holdSummary by silverViewModel.holdSummary.collectAsState()
     val currentLanguage by silverViewModel.language.collectAsState()
     val currentThemeMode by silverViewModel.themeMode.collectAsState()
+    val currentBusinessName by silverViewModel.businessName.collectAsState()
     val backupInfo by silverViewModel.backupInfo.collectAsState()
     val backupMessage by silverViewModel.backupMessage.collectAsState()
     val googleDriveState by silverViewModel.googleDriveState.collectAsState()
+    val isDriveBusy by silverViewModel.isDriveBusy.collectAsState()
+    val driveMessage by silverViewModel.driveMessage.collectAsState()
+    val pendingDriveResolution by silverViewModel.pendingDriveResolution.collectAsState()
 
     val strings = remember(currentLanguage) {
         if (currentLanguage == AppLanguage.TAMIL) TamilStrings else EnglishStrings
@@ -97,7 +102,8 @@ fun MainAppStructure(
 
     CompositionLocalProvider(
         LocalAppStrings provides strings,
-        LocalAppLanguage provides currentLanguage
+        LocalAppLanguage provides currentLanguage,
+        LocalBusinessName provides currentBusinessName
     ) {
     Scaffold(
         modifier = modifier,
@@ -109,9 +115,11 @@ fun MainAppStructure(
                         title = {
                             Column {
                                 Text(
-                                    text = strings.appTitle,
+                                    text = currentBusinessName,
                                     fontWeight = FontWeight.ExtraBold,
                                     style = MaterialTheme.typography.titleMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                     color = if (isDarkTheme) activeGoldColor else MaterialTheme.colorScheme.onBackground
                                 )
                                 Text(
@@ -294,19 +302,30 @@ fun MainAppStructure(
             composable(Screen.Settings.route) {
                 SettingsScreen(
                     currentUser = currentUser,
+                    businessName = currentBusinessName,
+                    onSaveBusinessName = { silverViewModel.updateBusinessName(it) },
                     currentLanguage = currentLanguage,
                     currentThemeMode = currentThemeMode,
                     isDarkTheme = isDarkTheme,
                     backupInfo = backupInfo,
                     backupMessage = backupMessage,
                     googleDriveState = googleDriveState,
+                    isDriveBusy = isDriveBusy,
+                    driveMessage = driveMessage,
+                    pendingDriveResolution = pendingDriveResolution,
                     onExportBackup = { silverViewModel.exportBackupNow() },
                     onRestoreBackup = { silverViewModel.restoreBackupNow() },
                     onImportFromUri = { silverViewModel.importFromUri(it) },
-                    onConnectGoogleDrive = { silverViewModel.connectGoogleDrive(it) },
+                    onConnectGoogleDrive = { email, displayName, token ->
+                        silverViewModel.connectGoogleDrive(email, displayName, token)
+                    },
                     onDisconnectGoogleDrive = { silverViewModel.disconnectGoogleDrive() },
-                    onSyncToGoogleDriveNow = { silverViewModel.syncToGoogleDriveNow() },
-                    onRestoreFromGoogleDriveNow = { silverViewModel.restoreFromGoogleDriveNow() },
+                    onSyncToGoogleDriveNow = { token -> silverViewModel.syncToGoogleDriveNow(token) },
+                    onRestoreFromGoogleDriveNow = { token -> silverViewModel.restoreFromGoogleDriveNow(token) },
+                    onDriveBusyChanged = { silverViewModel.setDriveBusy(it) },
+                    onReportDriveMessage = { silverViewModel.reportDriveMessage(it) },
+                    onClearDriveMessage = { silverViewModel.clearDriveMessage() },
+                    onConsumePendingDriveResolution = { silverViewModel.consumePendingDriveResolution() },
                     onClearBackupMessage = { silverViewModel.clearBackupMessage() },
                     onToggleLanguage = { silverViewModel.toggleLanguage() },
                     onSelectLanguage = { silverViewModel.setLanguage(it) },
