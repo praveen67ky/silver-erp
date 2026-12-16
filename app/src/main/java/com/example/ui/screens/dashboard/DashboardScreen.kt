@@ -40,6 +40,7 @@ import com.example.ui.components.heritageCardBorder
 import com.example.ui.components.heritageCardContainerBrush
 import com.example.ui.components.tactile3DInnerBevel
 import com.example.ui.localization.LocalAppStrings
+import com.example.ui.localization.LocalBusinessName
 import com.example.ui.theme.GoldChampagne
 import com.example.ui.theme.GoldDarkPrimary
 import com.example.ui.theme.GoldLightPrimary
@@ -90,6 +91,7 @@ fun DashboardScreen(
     modifier: Modifier = Modifier
 ) {
     val strings = LocalAppStrings.current
+    val businessName = LocalBusinessName.current
     val isDark = isAppDarkTheme()
     var showAddTransactionDialog by remember { mutableStateOf(false) }
     var editingTransaction by remember { mutableStateOf<Transaction?>(null) }
@@ -200,9 +202,11 @@ fun DashboardScreen(
                                     .padding(end = 10.dp)
                             ) {
                                 Text(
-                                    text = strings.wholesaleTag,
+                                    text = businessName,
                                     style = MaterialTheme.typography.labelMedium,
-                                    color = GoldChampagne.copy(alpha = 0.9f)
+                                    color = GoldChampagne.copy(alpha = 0.9f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                                 Spacer(modifier = Modifier.height(4.dp))
                                 Text(

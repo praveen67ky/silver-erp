@@ -39,6 +39,7 @@ import com.example.ui.components.heritageCardBorder
 import com.example.ui.components.heritageCardContainerBrush
 import com.example.ui.components.tactile3DInnerBevel
 import com.example.ui.localization.LocalAppStrings
+import com.example.ui.localization.LocalBusinessName
 import com.example.ui.localization.TamilStrings
 import com.example.ui.theme.GoldAntique
 import com.example.ui.theme.GoldBright
@@ -62,6 +63,7 @@ fun ProductsScreen(
 ) {
     val context = LocalContext.current
     val strings = LocalAppStrings.current
+    val businessName = LocalBusinessName.current
     val isDark = isAppDarkTheme()
     val coroutineScope = rememberCoroutineScope()
     var searchQuery by remember { mutableStateOf("") }
@@ -86,19 +88,22 @@ fun ProductsScreen(
                 val pdfUri = ReportPdfGenerator.generateProductsPdf(
                     context = context,
                     products = filteredProducts,
-                    strings = strings
+                    strings = strings,
+                    businessName = businessName
                 )
                 val sendIntent = Intent(Intent.ACTION_SEND).apply {
                     type = "application/pdf"
                     putExtra(Intent.EXTRA_STREAM, pdfUri)
-                    putExtra(Intent.EXTRA_SUBJECT, "KKY SILVERS - ${strings.productsPdfTitle}")
+                    putExtra(Intent.EXTRA_SUBJECT, "$businessName - ${strings.productsPdfTitle}")
                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 }
                 context.startActivity(Intent.createChooser(sendIntent, strings.productsPdfShareTitle))
-            } catch (e: Exception) {
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
                 Toast.makeText(
                     context,
-                    strings.pdfFailedMessage(e.localizedMessage ?: ""),
+                    strings.pdfFailedMessage(t.localizedMessage ?: t.javaClass.simpleName),
                     Toast.LENGTH_LONG
                 ).show()
             } finally {

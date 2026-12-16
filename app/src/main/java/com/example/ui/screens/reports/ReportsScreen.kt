@@ -38,6 +38,7 @@ import com.example.ui.components.HeritageCrimsonButton
 import com.example.ui.components.heritageCardBorder
 import com.example.ui.components.heritageCardContainerBrush
 import com.example.ui.localization.LocalAppStrings
+import com.example.ui.localization.LocalBusinessName
 import com.example.ui.theme.GoldChampagne
 import com.example.ui.theme.adaptiveCardBorderColor
 import com.example.ui.theme.adaptiveCrimsonColor
@@ -47,6 +48,7 @@ import com.example.ui.theme.adaptiveHoldColor
 import com.example.ui.theme.adaptiveReturnColor
 import com.example.ui.theme.isAppDarkTheme
 import com.example.util.ReportPdfGenerator
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -58,6 +60,7 @@ fun ReportsScreen(
 ) {
     val context = LocalContext.current
     val strings = LocalAppStrings.current
+    val businessName = LocalBusinessName.current
     val isDark = isAppDarkTheme()
     val coroutineScope = rememberCoroutineScope()
     var selectedShopId by remember { mutableStateOf<Long?>(null) }
@@ -79,16 +82,20 @@ fun ReportsScreen(
         StatementCalculator.buildStatementRows(filteredTransactions)
     }
 
-    var deliverySum = 0.0
-    var returnSum = 0.0
-    filteredTransactions.forEach { tx ->
-        val type = TransactionType.fromLabel(tx.type)
-        if (type.isDeliveryType) deliverySum += tx.pureWeight
-        else if (type.isReturnType) returnSum += tx.pureWeight
+    val (roundedDelivery, roundedReturn, roundedHold) = remember(filteredTransactions) {
+        var deliverySum = 0.0
+        var returnSum = 0.0
+        filteredTransactions.forEach { tx ->
+            val type = TransactionType.fromLabel(tx.type)
+            if (type.isDeliveryType) deliverySum += tx.pureWeight
+            else if (type.isReturnType) returnSum += tx.pureWeight
+        }
+        Triple(
+            Math.round(deliverySum * 10.0) / 10.0,
+            Math.round(returnSum * 10.0) / 10.0,
+            Math.round((deliverySum - returnSum) * 10.0) / 10.0
+        )
     }
-    val roundedDelivery = Math.round(deliverySum * 10.0) / 10.0
-    val roundedReturn = Math.round(returnSum * 10.0) / 10.0
-    val roundedHold = Math.round((deliverySum - returnSum) * 10.0) / 10.0
 
     fun sharePdfReport(ctx: Context) {
         if (isExporting) return
@@ -103,17 +110,24 @@ fun ReportsScreen(
                     totalReturn = roundedReturn,
                     currentHold = roundedHold,
                     strings = strings,
-                    isAllShops = selectedShopId == null
+                    isAllShops = selectedShopId == null,
+                    businessName = businessName
                 )
                 val sendIntent = Intent(Intent.ACTION_SEND).apply {
                     type = "application/pdf"
                     putExtra(Intent.EXTRA_STREAM, pdfUri)
-                    putExtra(Intent.EXTRA_SUBJECT, "KKY SILVERS - $selectedShopName")
+                    putExtra(Intent.EXTRA_SUBJECT, "$businessName - $selectedShopName")
                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 }
                 ctx.startActivity(Intent.createChooser(sendIntent, strings.pdfShareTitle))
-            } catch (e: Exception) {
-                Toast.makeText(ctx, strings.pdfFailedMessage(e.localizedMessage ?: ""), Toast.LENGTH_LONG).show()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                Toast.makeText(
+                    ctx,
+                    strings.pdfFailedMessage(t.localizedMessage ?: t.javaClass.simpleName),
+                    Toast.LENGTH_LONG
+                ).show()
             } finally {
                 isExporting = false
             }
@@ -133,17 +147,24 @@ fun ReportsScreen(
                     totalReturn = roundedReturn,
                     currentHold = roundedHold,
                     strings = strings,
-                    isAllShops = selectedShopId == null
+                    isAllShops = selectedShopId == null,
+                    businessName = businessName
                 )
                 val sendIntent = Intent(Intent.ACTION_SEND).apply {
                     type = "image/png"
                     putExtra(Intent.EXTRA_STREAM, imgUri)
-                    putExtra(Intent.EXTRA_SUBJECT, "KKY SILVERS - $selectedShopName")
+                    putExtra(Intent.EXTRA_SUBJECT, "$businessName - $selectedShopName")
                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 }
                 ctx.startActivity(Intent.createChooser(sendIntent, strings.imageShareTitle))
-            } catch (e: Exception) {
-                Toast.makeText(ctx, strings.pdfFailedMessage(e.localizedMessage ?: ""), Toast.LENGTH_LONG).show()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                Toast.makeText(
+                    ctx,
+                    strings.pdfFailedMessage(t.localizedMessage ?: t.javaClass.simpleName),
+                    Toast.LENGTH_LONG
+                ).show()
             } finally {
                 isExporting = false
             }
@@ -157,7 +178,8 @@ fun ReportsScreen(
             totalDelivery = roundedDelivery,
             totalReturn = roundedReturn,
             currentHold = roundedHold,
-            strings = strings
+            strings = strings,
+            businessName = businessName
         )
         val sendIntent = Intent().apply {
             action = Intent.ACTION_SEND

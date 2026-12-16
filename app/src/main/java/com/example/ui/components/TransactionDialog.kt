@@ -99,9 +99,9 @@ fun TransactionDialog(
         )
     }
 
-    val weightVal = weightText.toDoubleOrNull() ?: 0.0
-    val touchVal = touchText.toDoubleOrNull() ?: 0.0
-    val touchAdjVal = touchAdjText.toDoubleOrNull() ?: 0.0
+    val weightVal = weightText.toDoubleOrNull()?.takeIf { it.isFinite() } ?: 0.0
+    val touchVal = touchText.toDoubleOrNull()?.takeIf { it.isFinite() } ?: 0.0
+    val touchAdjVal = touchAdjText.toDoubleOrNull()?.takeIf { it.isFinite() } ?: 0.0
 
     val calculatedPureWeight = remember(weightVal, touchVal, touchAdjVal) {
         PureWeightCalculator.calculate(weightVal, touchVal, touchAdjVal)

@@ -8,6 +8,7 @@ import android.net.Uri
 import com.example.data.backup.BackupFileInfo
 import com.example.data.backup.GoogleDriveAccountState
 import com.example.data.local.AppDatabase
+import com.example.data.local.BusinessProfileManager
 import com.example.data.local.LocalImageStorage
 import com.example.data.model.HoldSummary
 import com.example.data.model.Product
@@ -60,6 +61,23 @@ class SilverViewModel(application: Application) : AndroidViewModel(application) 
 
     private val db = AppDatabase.getDatabase(application)
     private val repository = SilverRepository(application, db.shopDao(), db.productDao(), db.transactionDao())
+
+    private val _businessName = MutableStateFlow(repository.getBusinessName())
+    val businessName: StateFlow<String> = _businessName.asStateFlow()
+
+    fun refreshBusinessName() {
+        _businessName.value = repository.getBusinessName()
+    }
+
+    fun updateBusinessName(name: String) {
+        val previewName = name.trim().ifBlank { BusinessProfileManager.DEFAULT_BUSINESS_NAME }
+        _businessName.value = previewName
+        viewModelScope.launch {
+            _businessName.value = repository.saveBusinessName(name)
+            refreshBackupInfo()
+            refreshGoogleDriveState()
+        }
+    }
 
     private var lastGeneratedId = 0L
 
@@ -115,6 +133,7 @@ class SilverViewModel(application: Application) : AndroidViewModel(application) 
             } else {
                 result.message
             }
+            refreshBusinessName()
             refreshBackupInfo()
         }
     }
@@ -122,52 +141,135 @@ class SilverViewModel(application: Application) : AndroidViewModel(application) 
     init {
         viewModelScope.launch {
             repository.checkAndAutoRestoreBackup()
+            repository.repairOrphanedTransactionShopIds()
+            refreshBusinessName()
             refreshBackupInfo()
             refreshGoogleDriveState()
         }
     }
 
     // Google Drive State & Actions
+    enum class DrivePendingAction { CONNECT, SYNC, RESTORE }
+
+    data class PendingDriveResolution(
+        val action: DrivePendingAction,
+        val pendingIntent: android.app.PendingIntent,
+        val accountEmail: String
+    )
+
     private val _googleDriveState = MutableStateFlow(repository.getGoogleDriveState())
     val googleDriveState: StateFlow<GoogleDriveAccountState> = _googleDriveState.asStateFlow()
+
+    private val _isDriveBusy = MutableStateFlow(false)
+    val isDriveBusy: StateFlow<Boolean> = _isDriveBusy.asStateFlow()
+
+    private val _driveMessage = MutableStateFlow<String?>(null)
+    val driveMessage: StateFlow<String?> = _driveMessage.asStateFlow()
+
+    private val _pendingDriveResolution = MutableStateFlow<PendingDriveResolution?>(null)
+    val pendingDriveResolution: StateFlow<PendingDriveResolution?> = _pendingDriveResolution.asStateFlow()
 
     fun refreshGoogleDriveState() {
         _googleDriveState.value = repository.getGoogleDriveState()
     }
 
-    fun connectGoogleDrive(email: String) {
-        val success = repository.connectGoogleDrive(email)
-        if (success) {
-            _backupMessage.value = "Connected Google Drive account: $email"
-            refreshGoogleDriveState()
-            syncToGoogleDriveNow()
+    fun clearDriveMessage() {
+        _driveMessage.value = null
+    }
+
+    fun setDriveBusy(busy: Boolean) {
+        _isDriveBusy.value = busy
+    }
+
+    fun reportDriveMessage(message: String?) {
+        _driveMessage.value = message
+    }
+
+    fun consumePendingDriveResolution() {
+        _pendingDriveResolution.value = null
+    }
+
+    fun connectGoogleDrive(email: String, displayName: String = "", accessToken: String = "") {
+        viewModelScope.launch {
+            _isDriveBusy.value = true
+            try {
+                val result = repository.connectGoogleDrive(email, displayName, accessToken)
+                if (result.resolutionIntent != null) {
+                    _pendingDriveResolution.value = PendingDriveResolution(
+                        action = DrivePendingAction.CONNECT,
+                        pendingIntent = result.resolutionIntent,
+                        accountEmail = email
+                    )
+                } else {
+                    _driveMessage.value = result.message
+                }
+                refreshBusinessName()
+                refreshBackupInfo()
+                refreshGoogleDriveState()
+            } finally {
+                _isDriveBusy.value = false
+            }
         }
     }
 
     fun disconnectGoogleDrive() {
-        repository.disconnectGoogleDrive()
-        _backupMessage.value = "Disconnected Google Drive account"
-        refreshGoogleDriveState()
-    }
-
-    fun syncToGoogleDriveNow() {
         viewModelScope.launch {
-            val result = repository.syncToGoogleDriveNow()
-            _backupMessage.value = result.message
-            refreshGoogleDriveState()
+            _isDriveBusy.value = true
+            try {
+                repository.disconnectGoogleDrive()
+                _driveMessage.value = "Disconnected Google Drive account."
+                refreshGoogleDriveState()
+            } finally {
+                _isDriveBusy.value = false
+            }
         }
     }
 
-    fun restoreFromGoogleDriveNow() {
+    fun syncToGoogleDriveNow(accessToken: String = "") {
         viewModelScope.launch {
-            val result = repository.restoreFromGoogleDriveNow()
-            _backupMessage.value = if (result.success) {
-                "Restored ${result.restoredShops} shops, ${result.restoredProducts} products, ${result.restoredTransactions} transactions, ${result.restoredImages} images from Google Drive"
-            } else {
-                result.message
+            _isDriveBusy.value = true
+            try {
+                val result = repository.syncToGoogleDriveNow(accessToken)
+                if (result.resolutionIntent != null) {
+                    _pendingDriveResolution.value = PendingDriveResolution(
+                        action = DrivePendingAction.SYNC,
+                        pendingIntent = result.resolutionIntent,
+                        accountEmail = _googleDriveState.value.userEmail
+                    )
+                } else {
+                    _driveMessage.value = result.message
+                }
+                refreshGoogleDriveState()
+            } finally {
+                _isDriveBusy.value = false
             }
-            refreshBackupInfo()
-            refreshGoogleDriveState()
+        }
+    }
+
+    fun restoreFromGoogleDriveNow(accessToken: String = "") {
+        viewModelScope.launch {
+            _isDriveBusy.value = true
+            try {
+                val result = repository.restoreFromGoogleDriveNow(accessToken)
+                if (result.resolutionIntent != null) {
+                    _pendingDriveResolution.value = PendingDriveResolution(
+                        action = DrivePendingAction.RESTORE,
+                        pendingIntent = result.resolutionIntent,
+                        accountEmail = _googleDriveState.value.userEmail
+                    )
+                } else {
+                    _driveMessage.value = if (result.success) {
+                        "Restored ${result.restoredShops} shops, ${result.restoredProducts} products, ${result.restoredTransactions} transactions, ${result.restoredImages} images from Google Drive"
+                    } else {
+                        result.message
+                    }
+                }
+                refreshBusinessName()
+                refreshBackupInfo()
+                refreshGoogleDriveState()
+            } finally {
+                _isDriveBusy.value = false
+            }
         }
     }
 
@@ -187,6 +289,7 @@ class SilverViewModel(application: Application) : AndroidViewModel(application) 
             } else {
                 result.message
             }
+            refreshBusinessName()
             refreshBackupInfo()
         }
     }
@@ -236,6 +339,7 @@ class SilverViewModel(application: Application) : AndroidViewModel(application) 
             )
             repository.insertShop(shop)
             refreshBackupInfo()
+            refreshGoogleDriveState()
         }
     }
 
@@ -249,6 +353,7 @@ class SilverViewModel(application: Application) : AndroidViewModel(application) 
                 }
             }
             refreshBackupInfo()
+            refreshGoogleDriveState()
         }
     }
 
@@ -256,6 +361,7 @@ class SilverViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             repository.deleteShop(shop)
             refreshBackupInfo()
+            refreshGoogleDriveState()
         }
     }
 
@@ -275,6 +381,7 @@ class SilverViewModel(application: Application) : AndroidViewModel(application) 
                 repository.insertProduct(product)
             }
             refreshBackupInfo()
+            refreshGoogleDriveState()
         }
     }
 
@@ -284,6 +391,7 @@ class SilverViewModel(application: Application) : AndroidViewModel(application) 
             val updated = product.copy(imageUri = savedImageUri)
             repository.updateProduct(updated)
             refreshBackupInfo()
+            refreshGoogleDriveState()
         }
     }
 
@@ -296,6 +404,7 @@ class SilverViewModel(application: Application) : AndroidViewModel(application) 
             }
             repository.deleteProduct(product)
             refreshBackupInfo()
+            refreshGoogleDriveState()
         }
     }
 
@@ -329,6 +438,7 @@ class SilverViewModel(application: Application) : AndroidViewModel(application) 
             )
             repository.insertTransaction(tx)
             refreshBackupInfo()
+            refreshGoogleDriveState()
         }
     }
 
@@ -362,6 +472,7 @@ class SilverViewModel(application: Application) : AndroidViewModel(application) 
             )
             repository.updateTransaction(tx)
             refreshBackupInfo()
+            refreshGoogleDriveState()
         }
     }
 
@@ -374,6 +485,7 @@ class SilverViewModel(application: Application) : AndroidViewModel(application) 
             }
             repository.deleteTransaction(transaction)
             refreshBackupInfo()
+            refreshGoogleDriveState()
         }
     }
 }

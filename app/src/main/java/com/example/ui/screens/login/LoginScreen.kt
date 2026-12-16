@@ -27,6 +27,7 @@ import com.example.R
 import com.example.ui.components.HeritageCrimsonButton
 import com.example.ui.components.HeritageMandalaBackdrop
 import com.example.ui.localization.LocalAppStrings
+import com.example.ui.localization.LocalBusinessName
 import com.example.ui.theme.GoldAntique
 import com.example.ui.theme.GoldChampagne
 import com.example.ui.theme.HeritageEspresso
@@ -38,6 +39,7 @@ fun LoginScreen(
     modifier: Modifier = Modifier
 ) {
     val strings = LocalAppStrings.current
+    val businessName = LocalBusinessName.current
     var email by remember { mutableStateOf("admin@silvererp.com") }
     var password by remember { mutableStateOf("admin123") }
     var errorMessage by remember { mutableStateOf("") }
@@ -78,7 +80,7 @@ fun LoginScreen(
             ) {
                 Image(
                     painter = painterResource(id = R.drawable.kky_app_logo),
-                    contentDescription = strings.appTitle,
+                    contentDescription = businessName,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
                         .size(80.dp)
@@ -93,7 +95,7 @@ fun LoginScreen(
                 Spacer(modifier = Modifier.height(16.dp))
 
                 Text(
-                    text = strings.appTitle,
+                    text = businessName,
                     style = MaterialTheme.typography.headlineMedium,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onSurface

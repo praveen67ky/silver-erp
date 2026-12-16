@@ -1,3 +1,4 @@
 <resources>
-    <string name="app_name">KKY</string>
+    <string name="app_name">Silver ERP</string>
+    <string name="google_web_client_id" translatable="false"></string>
 </resources>
