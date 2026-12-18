@@ -18,6 +18,7 @@ import com.example.data.model.Transaction
 import com.example.data.repository.SilverRepository
 import com.example.ui.localization.AppLanguage
 import com.example.ui.theme.AppThemeMode
+import com.example.ui.theme.DisplayScaleConfig
 import com.example.util.ImageUtils
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -57,6 +58,41 @@ class SilverViewModel(application: Application) : AndroidViewModel(application) 
 
     fun toggleDarkMode(currentlyDark: Boolean) {
         setThemeMode(if (currentlyDark) AppThemeMode.LIGHT else AppThemeMode.DARK)
+    }
+
+    private val _fontScale = MutableStateFlow(
+        DisplayScaleConfig.clampAndSnapFontScale(
+            prefs.getFloat("font_scale", DisplayScaleConfig.DEFAULT_FONT_SCALE)
+        )
+    )
+    val fontScale: StateFlow<Float> = _fontScale.asStateFlow()
+
+    private val _uiScale = MutableStateFlow(
+        DisplayScaleConfig.clampAndSnapUiScale(
+            prefs.getFloat("ui_scale", DisplayScaleConfig.DEFAULT_UI_SCALE)
+        )
+    )
+    val uiScale: StateFlow<Float> = _uiScale.asStateFlow()
+
+    fun setFontScale(scale: Float) {
+        val clean = DisplayScaleConfig.clampAndSnapFontScale(scale)
+        _fontScale.value = clean
+        prefs.edit().putFloat("font_scale", clean).apply()
+    }
+
+    fun setUiScale(scale: Float) {
+        val clean = DisplayScaleConfig.clampAndSnapUiScale(scale)
+        _uiScale.value = clean
+        prefs.edit().putFloat("ui_scale", clean).apply()
+    }
+
+    fun resetDisplayScaleSettings() {
+        _fontScale.value = DisplayScaleConfig.DEFAULT_FONT_SCALE
+        _uiScale.value = DisplayScaleConfig.DEFAULT_UI_SCALE
+        prefs.edit()
+            .putFloat("font_scale", DisplayScaleConfig.DEFAULT_FONT_SCALE)
+            .putFloat("ui_scale", DisplayScaleConfig.DEFAULT_UI_SCALE)
+            .apply()
     }
 
     private val db = AppDatabase.getDatabase(application)
