@@ -42,6 +42,10 @@ import java.util.Locale
 
 object ReportPdfGenerator {
 
+    internal const val DEFAULT_WATERMARK_TEXT = "Silver ERP"
+    internal const val REPORT_COPYRIGHT_TAG =
+        "softsolsalem@gmail.com | Tag Software Solutions Since 2021 | +91 9965450549"
+
     private const val PAGE_WIDTH = 595
     private const val PAGE_HEIGHT = 842
     private const val MARGIN_X = 24f
@@ -164,6 +168,14 @@ object ReportPdfGenerator {
                     }
                 }
 
+                drawDiagonalWatermark(
+                    canvas = canvas,
+                    paint = paints.watermark,
+                    width = PAGE_WIDTH.toFloat(),
+                    height = PAGE_HEIGHT.toFloat(),
+                    topClipY = if (pageNumber == 1) 74f else 0f,
+                    text = businessName
+                )
                 drawFooter(canvas, paints, generatedOn, pageNumber, totalPages, PAGE_HEIGHT.toFloat(), strings)
             }
 
@@ -199,7 +211,7 @@ object ReportPdfGenerator {
 
         val tableStartY = 142f + headerHeight
         val bodyHeight = if (rows.isEmpty()) 44f else rowHeights.sum()
-        val logicalHeight = (tableStartY + bodyHeight + 36f).coerceAtLeast(360f)
+        val logicalHeight = (tableStartY + bodyHeight + 44f).coerceAtLeast(360f)
 
         // Keep bitmap height within Skia limits (<= 16,384px) to avoid OOM/canvas failure on 1,000+ rows
         val scale = computeImageScale(logicalHeight)
@@ -247,6 +259,14 @@ object ReportPdfGenerator {
                 }
             }
 
+            drawDiagonalWatermark(
+                canvas = canvas,
+                paint = paints.watermark,
+                width = PAGE_WIDTH.toFloat(),
+                height = logicalHeight,
+                topClipY = 74f,
+                text = businessName
+            )
             drawFooter(canvas, paints, generatedOn, 1, 1, logicalHeight, strings)
 
             val outFile = createOutputFile(context, shopName, "png")
@@ -478,6 +498,11 @@ object ReportPdfGenerator {
         val bitmapCache = createBitmapCache()
         try {
             val paints = createPaints()
+            val catalogTheme = LuxuryProductCatalogRenderer.createCatalogTheme(
+                pageWidth = PAGE_WIDTH.toFloat(),
+                pageHeight = PAGE_HEIGHT.toFloat(),
+                bitmapPaint = paints.bitmap
+            )
             val rowHeights = computeProductRowHeights(products)
             val maxContentY = PAGE_HEIGHT - 40f
             val generatedOn = SimpleDateFormat("yyyy-MM-dd hh:mm a", Locale.getDefault()).format(Date())
@@ -503,59 +528,53 @@ object ReportPdfGenerator {
                 )
                 val pageNumber = pageIndex + 1
 
-                var currentY = if (pageNumber == 1) {
-                    val headerTitle = businessName.trim().ifBlank { "Silver ERP" }
-                    canvas.drawRect(0f, 0f, PAGE_WIDTH.toFloat(), 74f, paints.headerBg)
-                    drawSingleLineText(canvas, headerTitle, paints.title, MARGIN_X, 32f, PAGE_WIDTH - (2 * MARGIN_X))
-                    drawTextMultiline(
-                        canvas,
-                        strings.productsPdfTitle,
-                        paints.subtitle,
-                        MARGIN_X,
-                        44f,
-                        PAGE_WIDTH - (2 * MARGIN_X)
-                    )
+                LuxuryProductCatalogRenderer.drawPageBackground(
+                    canvas = canvas,
+                    theme = catalogTheme,
+                    watermarkText = businessName
+                )
 
-                    val summaryRect = RectF(MARGIN_X, 88f, PAGE_WIDTH - MARGIN_X, 122f)
-                    canvas.drawRoundRect(summaryRect, 8f, 8f, paints.summaryBg)
-                    canvas.drawText(strings.productsPdfTitle, MARGIN_X + 12f, 109f, paints.summaryLabel)
-                    paints.summaryLabel.textAlign = Paint.Align.RIGHT
-                    canvas.drawText(
-                        strings.productsCountLabel(products.size),
-                        PAGE_WIDTH - MARGIN_X - 12f,
-                        109f,
-                        paints.summaryLabel
-                    )
-                    paints.summaryLabel.textAlign = Paint.Align.LEFT
-
-                    canvas.drawLine(MARGIN_X, 140f, PAGE_WIDTH - MARGIN_X, 140f, paints.headerLine)
-                    148f
-                } else {
-                    canvas.drawLine(MARGIN_X, 40f, PAGE_WIDTH - MARGIN_X, 40f, paints.headerLine)
-                    48f
-                }
+                var currentY = LuxuryProductCatalogRenderer.drawPageHeader(
+                    canvas = canvas,
+                    theme = catalogTheme,
+                    pageNumber = pageNumber,
+                    businessName = businessName,
+                    strings = strings,
+                    productCount = products.size
+                )
 
                 if (indexRange.isEmpty()) {
-                    canvas.drawText(strings.noProductsAdded, MARGIN_X + 8f, currentY + 18f, paints.cell)
+                    LuxuryProductCatalogRenderer.drawEmptyState(
+                        canvas = canvas,
+                        theme = catalogTheme,
+                        message = strings.noProductsAdded,
+                        topY = currentY
+                    )
                 } else {
-                    indexRange.forEachIndexed { localIdx, prodIdx ->
+                    indexRange.forEach { prodIdx ->
                         val rowHeight = rowHeights[prodIdx]
-                        drawProductPdfRow(
+                        LuxuryProductCatalogRenderer.drawProductCard(
                             canvas = canvas,
-                            paints = paints,
+                            theme = catalogTheme,
                             index = prodIdx + 1,
                             product = products[prodIdx],
                             bitmap = pageBitmaps[prodIdx],
                             rowTop = currentY,
                             rowHeight = rowHeight,
-                            isAlternate = localIdx % 2 == 1,
                             strings = strings
                         )
                         currentY += rowHeight
                     }
                 }
 
-                drawFooter(canvas, paints, generatedOn, pageNumber, totalPages, PAGE_HEIGHT.toFloat(), strings)
+                LuxuryProductCatalogRenderer.drawCatalogFooter(
+                    canvas = canvas,
+                    theme = catalogTheme,
+                    generatedOn = generatedOn,
+                    pageNum = pageNumber,
+                    totalPages = totalPages,
+                    strings = strings
+                )
             }
 
             FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", outFile)
@@ -948,89 +967,6 @@ object ReportPdfGenerator {
         canvas.drawLine(MARGIN_X, rowBottom, PAGE_WIDTH - MARGIN_X, rowBottom, paints.line)
     }
 
-    private fun drawProductPdfRow(
-        canvas: Canvas,
-        paints: ReportPaints,
-        index: Int,
-        product: Product,
-        bitmap: Bitmap?,
-        rowTop: Float,
-        rowHeight: Float,
-        isAlternate: Boolean,
-        strings: AppStrings
-    ) {
-        val rowBottom = rowTop + rowHeight
-        if (isAlternate) {
-            canvas.drawRect(MARGIN_X, rowTop, PAGE_WIDTH - MARGIN_X, rowBottom, paints.altRowBg)
-        }
-
-        val hasImageSlot = product.imageUri.isNotBlank()
-        val contentLeft = MARGIN_X + 8f
-        val contentRight = PAGE_WIDTH - MARGIN_X - 8f
-        val contentWidth = contentRight - contentLeft
-
-        val infoTopY = if (hasImageSlot) {
-            val imageTop = rowTop + 10f
-            val imageBoxHeight = 140f
-            val imageBoxRect = RectF(contentLeft, imageTop, contentRight, imageTop + imageBoxHeight)
-
-            if (bitmap != null && !bitmap.isRecycled && bitmap.width > 0 && bitmap.height > 0) {
-                val scale = minOf(contentWidth / bitmap.width.toFloat(), imageBoxHeight / bitmap.height.toFloat())
-                val destWidth = (bitmap.width * scale).coerceAtLeast(1f)
-                val destHeight = (bitmap.height * scale).coerceAtLeast(1f)
-                val left = contentLeft + (contentWidth - destWidth) / 2f
-                val top = imageTop + (imageBoxHeight - destHeight) / 2f
-                val dest = RectF(left, top, left + destWidth, top + destHeight)
-                canvas.drawBitmap(bitmap, null, dest, paints.bitmap)
-                canvas.drawRect(dest, paints.thumbBorder)
-            } else {
-                canvas.drawRect(imageBoxRect, paints.thumbBorder)
-                canvas.drawText("-", imageBoxRect.centerX() - 2f, imageBoxRect.centerY() + 3f, paints.shopSub)
-            }
-            imageTop + imageBoxHeight + 10f
-        } else {
-            rowTop + 10f
-        }
-
-        val namePaint = TextPaint(paints.balance).apply { textSize = 11.5f }
-        val categoryPaint = TextPaint(paints.deliveryType).apply { textSize = 9.5f }
-        val weightPaint = TextPaint(paints.cell).apply { textSize = 10f }
-
-        val titleText = "$index. ${product.productName}"
-        val titleLayout = StaticLayout.Builder.obtain(
-            titleText,
-            0,
-            titleText.length,
-            namePaint,
-            contentWidth.toInt().coerceAtLeast(40)
-        )
-            .setAlignment(Layout.Alignment.ALIGN_NORMAL)
-            .setMaxLines(2)
-            .build()
-
-        canvas.save()
-        canvas.translate(contentLeft, infoTopY)
-        titleLayout.draw(canvas)
-        canvas.restore()
-
-        val metaY = infoTopY + titleLayout.height + 14f
-        val weightText = "${strings.defaultWeightLabel}: ${product.defaultWeight} g"
-        val weightWidth = weightPaint.measureText(weightText)
-        val catMaxWidth = (contentWidth - weightWidth - 16f).coerceAtLeast(80f)
-        drawTextMultiline(
-            canvas,
-            "${strings.categoryLabel}: ${product.category}",
-            categoryPaint,
-            contentLeft,
-            metaY - 9f,
-            catMaxWidth
-        )
-        weightPaint.textAlign = Paint.Align.RIGHT
-        canvas.drawText(weightText, contentRight, metaY, weightPaint)
-        weightPaint.textAlign = Paint.Align.LEFT
-
-        canvas.drawLine(MARGIN_X, rowBottom, PAGE_WIDTH - MARGIN_X, rowBottom, paints.line)
-    }
 
     private fun drawFittedBitmap(
         canvas: Canvas,
@@ -1056,6 +992,46 @@ object ReportPdfGenerator {
         return destWidth
     }
 
+    internal fun drawDiagonalWatermark(
+        canvas: Canvas,
+        paint: TextPaint,
+        width: Float,
+        height: Float,
+        topClipY: Float = 0f,
+        text: String = DEFAULT_WATERMARK_TEXT
+    ) {
+        val watermarkText = text.trim().ifBlank { DEFAULT_WATERMARK_TEXT }
+        val originalSize = paint.textSize
+        val baseWidth = paint.measureText(watermarkText)
+        if (baseWidth > 220f && baseWidth > 0f) {
+            paint.textSize = (originalSize * (220f / baseWidth)).coerceIn(16f, originalSize)
+        }
+        val effectiveWidth = paint.measureText(watermarkText)
+        val spacingX = maxOf(240f, effectiveWidth + 60f)
+        val spacingY = 210f
+
+        canvas.save()
+        canvas.clipRect(0f, topClipY, width, height)
+        var rowIdx = 0
+        var y = topClipY + 110f
+        while (y < height + 120f) {
+            val xOffset = if (rowIdx % 2 == 1) spacingX * 0.5f else 0f
+            var x = 80f + xOffset
+            while (x < width + 120f) {
+                canvas.save()
+                canvas.translate(x, y)
+                canvas.rotate(-35f)
+                canvas.drawText(watermarkText, 0f, 0f, paint)
+                canvas.restore()
+                x += spacingX
+            }
+            rowIdx++
+            y += spacingY
+        }
+        canvas.restore()
+        paint.textSize = originalSize
+    }
+
     private fun drawFooter(
         canvas: Canvas,
         paints: ReportPaints,
@@ -1065,11 +1041,14 @@ object ReportPdfGenerator {
         pageHeight: Float,
         strings: AppStrings
     ) {
+        val metaY = pageHeight - 21f
+        val tagY = pageHeight - 9f
         paints.footer.textAlign = Paint.Align.LEFT
-        canvas.drawText("${strings.pdfGeneratedPrefix} $generatedOn", MARGIN_X, pageHeight - 16f, paints.footer)
+        canvas.drawText("${strings.pdfGeneratedPrefix} $generatedOn", MARGIN_X, metaY, paints.footer)
         paints.footer.textAlign = Paint.Align.RIGHT
-        canvas.drawText(strings.pdfPageOf(pageNum, totalPages), PAGE_WIDTH - MARGIN_X, pageHeight - 16f, paints.footer)
+        canvas.drawText(strings.pdfPageOf(pageNum, totalPages), PAGE_WIDTH - MARGIN_X, metaY, paints.footer)
         paints.footer.textAlign = Paint.Align.LEFT
+        canvas.drawText(REPORT_COPYRIGHT_TAG, PAGE_WIDTH / 2f, tagY, paints.footerTag)
     }
 
     private fun drawSingleLineText(
@@ -1123,7 +1102,9 @@ object ReportPdfGenerator {
         val balance: TextPaint,
         val negativeBalance: TextPaint,
         val shopSub: TextPaint,
-        val footer: TextPaint
+        val footer: TextPaint,
+        val footerTag: TextPaint,
+        val watermark: TextPaint
     )
 
     private fun createPaints(): ReportPaints {
@@ -1213,6 +1194,17 @@ object ReportPdfGenerator {
             footer = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = Color.parseColor("#64748B")
                 textSize = 8.5f
+            },
+            footerTag = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.parseColor("#64748B")
+                textSize = 7.5f
+                textAlign = Paint.Align.CENTER
+            },
+            watermark = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.argb(22, 100, 116, 139)
+                textSize = 34f
+                typeface = Typeface.create(Typeface.SERIF, Typeface.BOLD)
+                textAlign = Paint.Align.CENTER
             }
         )
     }

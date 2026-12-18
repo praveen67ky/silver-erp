@@ -95,6 +95,7 @@ class ExampleRobolectricTest {
     val textReport = StatementCalculator.formatReportText("Shop A", rows, 4840.4, 5923.4, -1083.0)
     assertTrue(textReport.contains("Balance(g)"))
     assertTrue(textReport.contains("-1083.0"))
+    assertTrue(textReport.contains("softsolsalem@gmail.com | Tag Software Solutions Since 2021 | +91 9965450549"))
   }
 
   @Test
@@ -811,6 +812,99 @@ class ExampleRobolectricTest {
       } finally {
         db.close()
       }
+    }
+  }
+
+  @Test
+  fun `test luxury product catalog renderer renders pages cleanly`() {
+    val bitmap = android.graphics.Bitmap.createBitmap(595, 842, android.graphics.Bitmap.Config.ARGB_8888)
+    val productPhoto = android.graphics.Bitmap.createBitmap(400, 100, android.graphics.Bitmap.Config.ARGB_8888).apply {
+      eraseColor(android.graphics.Color.LTGRAY)
+    }
+    try {
+      val canvas = android.graphics.Canvas(bitmap)
+      val bitmapPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG or android.graphics.Paint.FILTER_BITMAP_FLAG)
+      val theme = com.example.util.LuxuryProductCatalogRenderer.createCatalogTheme(595f, 842f, bitmapPaint)
+
+      // Page 1
+      com.example.util.LuxuryProductCatalogRenderer.drawPageBackground(canvas, theme, "KKY Silvers")
+      val page1StartY = com.example.util.LuxuryProductCatalogRenderer.drawPageHeader(
+        canvas = canvas,
+        theme = theme,
+        pageNumber = 1,
+        businessName = "Silver ERP",
+        strings = EnglishStrings,
+        productCount = 5
+      )
+      assertEquals(148f, page1StartY, 0.01f)
+
+      val p1 = com.example.data.model.Product(
+        id = 1L,
+        productName = "Anklets",
+        category = "Anklets",
+        defaultWeight = 0.0,
+        imageUri = "content://example/anklets.jpg"
+      )
+      val p2 = com.example.data.model.Product(
+        id = 2L,
+        productName = "Text Only Silver Chain With A Very Long Product Name To Test Wrapping",
+        category = "Chains",
+        defaultWeight = 125.5,
+        imageUri = ""
+      )
+      com.example.util.LuxuryProductCatalogRenderer.drawProductCard(
+        canvas = canvas,
+        theme = theme,
+        index = 1,
+        product = p1,
+        bitmap = productPhoto,
+        rowTop = page1StartY,
+        rowHeight = 212f,
+        strings = EnglishStrings
+      )
+      com.example.util.LuxuryProductCatalogRenderer.drawProductCard(
+        canvas = canvas,
+        theme = theme,
+        index = 2,
+        product = p2,
+        bitmap = null,
+        rowTop = page1StartY + 212f,
+        rowHeight = 58f,
+        strings = EnglishStrings
+      )
+      com.example.util.LuxuryProductCatalogRenderer.drawCatalogFooter(
+        canvas = canvas,
+        theme = theme,
+        generatedOn = "2026-12-18 06:00 PM",
+        pageNum = 1,
+        totalPages = 2,
+        strings = EnglishStrings
+      )
+
+      // Verify royal navy theme palette (blue > red) and gold accent
+      assertTrue(android.graphics.Color.blue(theme.navyBasePaint.color) > android.graphics.Color.red(theme.navyBasePaint.color))
+      assertTrue(android.graphics.Color.red(theme.outerFramePaint.color) > android.graphics.Color.blue(theme.outerFramePaint.color))
+
+      // Page 2
+      com.example.util.LuxuryProductCatalogRenderer.drawPageBackground(canvas, theme)
+      val page2StartY = com.example.util.LuxuryProductCatalogRenderer.drawPageHeader(
+        canvas = canvas,
+        theme = theme,
+        pageNumber = 2,
+        businessName = "Silver ERP",
+        strings = TamilStrings,
+        productCount = 5
+      )
+      assertEquals(48f, page2StartY, 0.01f)
+      com.example.util.LuxuryProductCatalogRenderer.drawEmptyState(
+        canvas = canvas,
+        theme = theme,
+        message = TamilStrings.noProductsAdded,
+        topY = page2StartY
+      )
+    } finally {
+      productPhoto.recycle()
+      bitmap.recycle()
     }
   }
 }

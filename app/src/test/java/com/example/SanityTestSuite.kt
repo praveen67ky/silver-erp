@@ -8,6 +8,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.unit.Density
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.backup.DataBackupManager
@@ -24,7 +25,10 @@ import com.example.ui.localization.TamilStrings
 import com.example.ui.screens.settings.SettingsScreen
 import com.example.ui.screens.shops.ShopsScreen
 import com.example.ui.theme.AppThemeMode
+import com.example.ui.theme.DisplayScaleConfig
 import com.example.ui.theme.SilverErpTheme
+import com.example.ui.theme.computeScaledDensity
+import com.example.ui.viewmodel.SilverViewModel
 import com.example.ui.viewmodel.User
 import com.example.util.ImageUtils
 import kotlinx.coroutines.flow.first
@@ -193,5 +197,101 @@ class SanityTestSuite {
         assertEquals(listOf("file:///a.jpg", "file:///b.jpg"), ImageUtils.parseImageUris(pipeJoined))
         assertTrue(ImageUtils.parseImageUris("   ").isEmpty())
         assertTrue(ImageUtils.parseImageUris(null).isEmpty())
+    }
+
+    @Test
+    fun `SAN-07 DisplayScaleConfig clamps, snaps, and computes scaled Density accurately`() {
+        assertEquals(1.0f, DisplayScaleConfig.clampAndSnapFontScale(Float.NaN), 0.001f)
+        assertEquals(0.80f, DisplayScaleConfig.clampAndSnapFontScale(0.2f), 0.001f)
+        assertEquals(1.40f, DisplayScaleConfig.clampAndSnapFontScale(3.0f), 0.001f)
+        assertEquals(1.15f, DisplayScaleConfig.clampAndSnapFontScale(1.14f), 0.001f)
+
+        assertEquals(1.0f, DisplayScaleConfig.clampAndSnapUiScale(Float.POSITIVE_INFINITY), 0.001f)
+        assertEquals(0.85f, DisplayScaleConfig.clampAndSnapUiScale(0.5f), 0.001f)
+        assertEquals(1.20f, DisplayScaleConfig.clampAndSnapUiScale(2.0f), 0.001f)
+        assertEquals(1.10f, DisplayScaleConfig.clampAndSnapUiScale(1.09f), 0.001f)
+
+        val base = Density(density = 3.0f, fontScale = 1.0f)
+        val defaultScaled = computeScaledDensity(screenWidthDp = 412, baseDensity = base)
+        val zoomedScaled = computeScaledDensity(
+            screenWidthDp = 412,
+            baseDensity = base,
+            fontScaleMultiplier = 1.25f,
+            uiScaleMultiplier = 1.15f
+        )
+
+        assertEquals(defaultScaled.density * 1.15f, zoomedScaled.density, 0.001f)
+        assertEquals(defaultScaled.fontScale * 1.25f, zoomedScaled.fontScale, 0.001f)
+    }
+
+    @Test
+    fun `SAN-08 SettingsScreen font size and scaling presets update and reset via Compose UI`() {
+        var fontScale = 1.0f
+        var uiScale = 1.0f
+        var resetCalled = false
+
+        composeRule.setContent {
+            SilverErpTheme {
+                SettingsScreen(
+                    currentUser = User("owner@shop.com", "Owner", "Admin"),
+                    businessName = "Silver ERP",
+                    currentLanguage = AppLanguage.ENGLISH,
+                    currentThemeMode = AppThemeMode.LIGHT,
+                    isDarkTheme = false,
+                    fontScale = fontScale,
+                    uiScale = uiScale,
+                    onFontScaleChange = { fontScale = it },
+                    onUiScaleChange = { uiScale = it },
+                    onResetDisplaySettings = {
+                        resetCalled = true
+                        fontScale = 1.0f
+                        uiScale = 1.0f
+                    },
+                    onToggleLanguage = {},
+                    onSelectLanguage = {},
+                    onToggleDarkMode = {},
+                    onSelectThemeMode = {},
+                    onLogout = {}
+                )
+            }
+        }
+
+        composeRule.onNodeWithText(EnglishStrings.displayScaleTitle).performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("${EnglishStrings.scaleLarge} (115%)").performScrollTo().performClick()
+        assertEquals(1.15f, fontScale, 0.001f)
+
+        composeRule.onNodeWithText("${EnglishStrings.scaleComfortable} (110%)").performScrollTo().performClick()
+        assertEquals(1.10f, uiScale, 0.001f)
+
+        composeRule.onNodeWithText(EnglishStrings.resetToDefaultButton).performScrollTo().performClick()
+        assertTrue(resetCalled)
+        assertEquals(1.0f, fontScale, 0.001f)
+        assertEquals(1.0f, uiScale, 0.001f)
+    }
+
+    @Test
+    fun `SAN-09 SilverViewModel persists fontScale and uiScale in SharedPreferences`() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        app.getSharedPreferences("silver_erp_prefs", Context.MODE_PRIVATE).edit()
+            .remove("font_scale")
+            .remove("ui_scale")
+            .apply()
+
+        val vm1 = SilverViewModel(app)
+        assertEquals(1.0f, vm1.fontScale.value, 0.001f)
+        assertEquals(1.0f, vm1.uiScale.value, 0.001f)
+
+        vm1.setFontScale(1.25f)
+        vm1.setUiScale(1.15f)
+        assertEquals(1.25f, vm1.fontScale.value, 0.001f)
+        assertEquals(1.15f, vm1.uiScale.value, 0.001f)
+
+        val vm2 = SilverViewModel(app)
+        assertEquals(1.25f, vm2.fontScale.value, 0.001f)
+        assertEquals(1.15f, vm2.uiScale.value, 0.001f)
+
+        vm2.resetDisplayScaleSettings()
+        assertEquals(1.0f, vm2.fontScale.value, 0.001f)
+        assertEquals(1.0f, vm2.uiScale.value, 0.001f)
     }
 }

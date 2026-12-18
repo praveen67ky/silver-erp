@@ -151,6 +151,8 @@ object StatementCalculator {
                 "${tx.date} | $shopPrefix$displayType | ${tx.weight} | ${formatTouch(tx.touch, tx.touchAdjustment)} | ${tx.pureWeight} | ${row.runningBalance}\n"
             )
         }
+        sb.append("----------------------------------------------------------\n")
+        sb.append("softsolsalem@gmail.com | Tag Software Solutions Since 2021 | +91 9965450549\n")
         return sb.toString()
     }
 }

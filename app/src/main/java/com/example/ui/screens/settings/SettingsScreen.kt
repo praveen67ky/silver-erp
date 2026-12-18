@@ -38,18 +38,24 @@ import android.content.ContextWrapper
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.FormatSize
+import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Store
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
 import com.example.data.backup.BackupFileInfo
 import com.example.data.backup.GoogleAuthLaunchOutcome
 import com.example.data.backup.GoogleDriveAccountState
 import com.example.data.backup.GoogleDriveAuthHelper
 import com.example.ui.localization.LocalAppStrings
 import com.example.ui.theme.AppThemeMode
+import com.example.ui.theme.DisplayScaleConfig
 import com.example.ui.theme.GoldAntique
 import com.example.ui.theme.GoldChampagne
 import com.example.ui.theme.HeritageCharcoal
@@ -66,6 +72,7 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
     else -> null
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
     currentUser: User?,
@@ -74,6 +81,11 @@ fun SettingsScreen(
     currentLanguage: AppLanguage,
     currentThemeMode: AppThemeMode,
     isDarkTheme: Boolean,
+    fontScale: Float = DisplayScaleConfig.DEFAULT_FONT_SCALE,
+    uiScale: Float = DisplayScaleConfig.DEFAULT_UI_SCALE,
+    onFontScaleChange: (Float) -> Unit = {},
+    onUiScaleChange: (Float) -> Unit = {},
+    onResetDisplaySettings: () -> Unit = {},
     onToggleLanguage: () -> Unit,
     onSelectLanguage: (AppLanguage) -> Unit,
     onToggleDarkMode: () -> Unit,
@@ -354,6 +366,287 @@ fun SettingsScreen(
                             },
                             modifier = Modifier.weight(1f)
                         )
+                    }
+                }
+            }
+        }
+
+        // Font Size & Display Scaling Card
+        var draftFontScale by remember(fontScale) {
+            mutableFloatStateOf(DisplayScaleConfig.clampAndSnapFontScale(fontScale))
+        }
+        var draftUiScale by remember(uiScale) {
+            mutableFloatStateOf(DisplayScaleConfig.clampAndSnapUiScale(uiScale))
+        }
+        val isDisplayDefault =
+            DisplayScaleConfig.isApproximatelyEqual(draftFontScale, DisplayScaleConfig.DEFAULT_FONT_SCALE) &&
+                DisplayScaleConfig.isApproximatelyEqual(draftUiScale, DisplayScaleConfig.DEFAULT_UI_SCALE)
+
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(20.dp),
+            colors = CardDefaults.cardColors(containerColor = Color.Transparent),
+            border = heritageCardBorder()
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(brush = heritageCardContainerBrush())
+                    .padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.FormatSize,
+                            contentDescription = null,
+                            tint = goldColor
+                        )
+                        Column {
+                            Text(
+                                text = strings.displayScaleTitle,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = strings.displayScaleSubtitle,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = subtleTextColor
+                            )
+                        }
+                    }
+
+                    TextButton(
+                        onClick = {
+                            draftFontScale = DisplayScaleConfig.DEFAULT_FONT_SCALE
+                            draftUiScale = DisplayScaleConfig.DEFAULT_UI_SCALE
+                            onResetDisplaySettings()
+                        },
+                        enabled = !isDisplayDefault
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.RestartAlt,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(text = strings.resetToDefaultButton)
+                    }
+                }
+
+                // Font Size Controls
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = strings.fontSizeLabel,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Surface(
+                            color = goldColor.copy(alpha = 0.16f),
+                            shape = RoundedCornerShape(8.dp)
+                        ) {
+                            Text(
+                                text = DisplayScaleConfig.formatPercent(draftFontScale),
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = goldColor,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
+
+                    Slider(
+                        value = draftFontScale,
+                        onValueChange = { draftFontScale = DisplayScaleConfig.clampAndSnapFontScale(it) },
+                        onValueChangeFinished = { onFontScaleChange(draftFontScale) },
+                        valueRange = DisplayScaleConfig.MIN_FONT_SCALE..DisplayScaleConfig.MAX_FONT_SCALE,
+                        steps = DisplayScaleConfig.FONT_SCALE_STEPS,
+                        colors = SliderDefaults.colors(
+                            thumbColor = goldColor,
+                            activeTrackColor = goldColor
+                        )
+                    )
+
+                    val fontPresets = listOf(
+                        0.85f to strings.scaleSmall,
+                        1.00f to strings.scaleNormal,
+                        1.15f to strings.scaleLarge,
+                        1.30f to strings.scaleExtraLarge
+                    )
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        fontPresets.forEach { (presetValue, presetLabel) ->
+                            val selected = DisplayScaleConfig.isApproximatelyEqual(draftFontScale, presetValue)
+                            FilterChip(
+                                selected = selected,
+                                onClick = {
+                                    draftFontScale = presetValue
+                                    onFontScaleChange(presetValue)
+                                },
+                                label = {
+                                    Text(
+                                        text = "$presetLabel (${DisplayScaleConfig.formatPercent(presetValue)})",
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            )
+                        }
+                    }
+                }
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
+                // UI Display Scaling Controls
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.AspectRatio,
+                                contentDescription = null,
+                                tint = goldColor,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = strings.uiScaleLabel,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                        Surface(
+                            color = goldColor.copy(alpha = 0.16f),
+                            shape = RoundedCornerShape(8.dp)
+                        ) {
+                            Text(
+                                text = DisplayScaleConfig.formatPercent(draftUiScale),
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = goldColor,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
+
+                    Slider(
+                        value = draftUiScale,
+                        onValueChange = { draftUiScale = DisplayScaleConfig.clampAndSnapUiScale(it) },
+                        onValueChangeFinished = { onUiScaleChange(draftUiScale) },
+                        valueRange = DisplayScaleConfig.MIN_UI_SCALE..DisplayScaleConfig.MAX_UI_SCALE,
+                        steps = DisplayScaleConfig.UI_SCALE_STEPS,
+                        colors = SliderDefaults.colors(
+                            thumbColor = goldColor,
+                            activeTrackColor = goldColor
+                        )
+                    )
+
+                    val uiPresets = listOf(
+                        0.90f to strings.scaleCompact,
+                        1.00f to strings.scaleNormal,
+                        1.10f to strings.scaleComfortable,
+                        1.20f to strings.scaleLarge
+                    )
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        uiPresets.forEach { (presetValue, presetLabel) ->
+                            val selected = DisplayScaleConfig.isApproximatelyEqual(draftUiScale, presetValue)
+                            FilterChip(
+                                selected = selected,
+                                onClick = {
+                                    draftUiScale = presetValue
+                                    onUiScaleChange(presetValue)
+                                },
+                                label = {
+                                    Text(
+                                        text = "$presetLabel (${DisplayScaleConfig.formatPercent(presetValue)})",
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            )
+                        }
+                    }
+                }
+
+                // Live Preview Card
+                val baseDensity = LocalDensity.current
+                val safeAppliedUi = uiScale.takeIf { it > 0f } ?: DisplayScaleConfig.DEFAULT_UI_SCALE
+                val safeAppliedFont = fontScale.takeIf { it > 0f } ?: DisplayScaleConfig.DEFAULT_FONT_SCALE
+                val previewDensity = remember(baseDensity, draftUiScale, draftFontScale, safeAppliedUi, safeAppliedFont) {
+                    Density(
+                        density = baseDensity.density * (draftUiScale / safeAppliedUi),
+                        fontScale = baseDensity.fontScale * (draftFontScale / safeAppliedFont)
+                    )
+                }
+
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = strings.displayPreviewTitle,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = goldColor
+                        )
+                        CompositionLocalProvider(LocalDensity provides previewDensity) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.surface,
+                                shape = RoundedCornerShape(10.dp),
+                                border = heritageCardBorder(),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Text(
+                                        text = strings.displayPreviewSampleHeading,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        text = strings.displayPreviewSampleSubtext,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }

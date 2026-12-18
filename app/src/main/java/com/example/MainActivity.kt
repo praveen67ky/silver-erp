@@ -37,10 +37,10 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.unit.Density
 import com.example.ui.navigation.MainAppStructure
 import com.example.ui.theme.AppThemeMode
 import com.example.ui.theme.SilverErpTheme
+import com.example.ui.theme.computeScaledDensity
 import com.example.ui.viewmodel.AuthViewModel
 import com.example.ui.viewmodel.SilverViewModel
 import kotlinx.coroutines.delay
@@ -87,18 +87,22 @@ class MainActivity : ComponentActivity() {
                 onDispose {}
             }
 
+            val fontScaleSetting by silverViewModel.fontScale.collectAsState()
+            val uiScaleSetting by silverViewModel.uiScale.collectAsState()
+
             val configuration = LocalConfiguration.current
             val currentDensity = LocalDensity.current
-            val scaledDensity = remember(configuration.screenWidthDp, currentDensity) {
-                val widthScale = if (configuration.screenWidthDp > 0) {
-                    (configuration.screenWidthDp / 435f).coerceIn(0.84f, 0.94f)
-                } else {
-                    0.90f
-                }
-                val cappedFontScale = currentDensity.fontScale.coerceAtMost(1.0f) * 0.94f
-                Density(
-                    density = currentDensity.density * widthScale,
-                    fontScale = cappedFontScale
+            val scaledDensity = remember(
+                configuration.screenWidthDp,
+                currentDensity,
+                fontScaleSetting,
+                uiScaleSetting
+            ) {
+                computeScaledDensity(
+                    screenWidthDp = configuration.screenWidthDp,
+                    baseDensity = currentDensity,
+                    fontScaleMultiplier = fontScaleSetting,
+                    uiScaleMultiplier = uiScaleSetting
                 )
             }
 

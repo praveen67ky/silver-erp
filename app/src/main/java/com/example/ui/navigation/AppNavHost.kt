@@ -72,6 +72,8 @@ fun MainAppStructure(
     val holdSummary by silverViewModel.holdSummary.collectAsState()
     val currentLanguage by silverViewModel.language.collectAsState()
     val currentThemeMode by silverViewModel.themeMode.collectAsState()
+    val currentFontScale by silverViewModel.fontScale.collectAsState()
+    val currentUiScale by silverViewModel.uiScale.collectAsState()
     val currentBusinessName by silverViewModel.businessName.collectAsState()
     val backupInfo by silverViewModel.backupInfo.collectAsState()
     val backupMessage by silverViewModel.backupMessage.collectAsState()
@@ -307,6 +309,11 @@ fun MainAppStructure(
                     currentLanguage = currentLanguage,
                     currentThemeMode = currentThemeMode,
                     isDarkTheme = isDarkTheme,
+                    fontScale = currentFontScale,
+                    uiScale = currentUiScale,
+                    onFontScaleChange = { silverViewModel.setFontScale(it) },
+                    onUiScaleChange = { silverViewModel.setUiScale(it) },
+                    onResetDisplaySettings = { silverViewModel.resetDisplayScaleSettings() },
                     backupInfo = backupInfo,
                     backupMessage = backupMessage,
                     googleDriveState = googleDriveState,
